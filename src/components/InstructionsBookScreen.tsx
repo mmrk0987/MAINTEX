@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -14,13 +14,16 @@ import {
   Lightbulb,
   Mail,
   Search,
-  ShieldAlert,
   Users,
   Wrench,
+  X,
 } from 'lucide-react';
 import { NavSectionId } from '../types.ts';
+import { BreadcrumbBar, EmptyState, PageHeader, StatusBadge } from './ui/CmmsPrimitives.tsx';
 
 interface InstructionsBookProps {
+  companyName?: string;
+  companyCode?: string;
   onNavigate?: (section: NavSectionId) => void;
 }
 
@@ -51,7 +54,7 @@ const GUIDE_SECTIONS: GuideSectionItem[] = [
     numberBn: '২',
     title: 'Asset Management (অ্যাসেট ম্যানেজমেন্ট)',
     icon: Cpu,
-    intro: 'ফ্যাক্টরি সেটআপ শুরু করার জন্য সবার আগে এই ট্যাবটি ব্যবহার করবেন। এর ভেতরে ৪টি সাব-ট্যাব আছে:',
+    intro: 'ফ্যাক্টরি সেটআপ শুরু করার জন্য সবার আগে এই ফোল্ডার হায়ারার্কি ব্যবহার করবেন:',
     bullets: [
       {
         label: 'Sections (+ Add Section)',
@@ -105,14 +108,14 @@ const GUIDE_SECTIONS: GuideSectionItem[] = [
     bullets: [
       {
         label: 'Spare Stock',
-        desc: 'কোন পার্টস কোন র‍্যাক/বিনে (Bin Location) কতগুলো মজুদ আছে তা দেখায়।',
+        desc: 'কোন পার্টস কোন র‍্যাক/বিনে (Bin Location) কতগুলো মজুদ আছে তা দেখায়। পার্টসে ক্লিক করলেই সেটির পূর্ণাঙ্গ ফোল্ডার ও লেজার দেখা যায়।',
       },
       {
-        label: 'Stock Issues (+ Issue Spare)',
+        label: 'Stock Issues (+ Issue Stock)',
         desc: 'মেরামতের কাজের জন্য স্টোর থেকে ইঞ্জিনিয়ারকে পার্টস ইস্যু করলে স্টক অটোমেটিক কমে যাবে।',
       },
       {
-        label: 'Stock Receives (+ Receive Stock / GRN)',
+        label: 'Stock Receives (+ Receive GRN)',
         desc: 'সাপ্লায়ারের কাছ থেকে নতুন পার্টস স্টোরে ঢুকলে এখানে এন্ট্রি দিলে স্টক অটোমেটিক বেড়ে যাবে।',
       },
       {
@@ -164,7 +167,7 @@ const GUIDE_SECTIONS: GuideSectionItem[] = [
     title: 'Reports & Analytics (রিপোর্ট ও অ্যানালিটিক্স)',
     icon: BarChart3,
     summary:
-      'ফ্যাক্টরির MTTR (গড় মেরামত সময়), মেশিনের গড় হেলথ, মোট ডাউনটাইম, স্টোরের মোট আর্থিক মূল্য এবং প্রকিউরমেন্ট খরচের গ্রাফিক্যাল রিপোর্ট দেখায়।',
+      'ফ্যাক্টরির MTTR (গড় মেরামত সময়), মেশিনের গড় হেলথ, মোট ডাউনটাইম, স্টোরের মোট আর্থিক মূল্য এবং প্রকিউরমেন্ট খরচের রিপোর্ট দেখায়।',
   },
   {
     id: 'documents',
@@ -176,227 +179,239 @@ const GUIDE_SECTIONS: GuideSectionItem[] = [
   },
 ];
 
-export const InstructionsBookScreen: React.FC<InstructionsBookProps> = ({ onNavigate }) => {
+export const InstructionsBookScreen: React.FC<InstructionsBookProps> = ({
+  companyName,
+  companyCode,
+  onNavigate,
+}) => {
   const [searchQuery, setSearchQuery] = useState('');
 
-  const filteredSections = GUIDE_SECTIONS.filter((sec) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    const matchTitle = sec.title.toLowerCase().includes(q);
-    const matchSummary = sec.summary?.toLowerCase().includes(q);
-    const matchShows = sec.whatItShows?.toLowerCase().includes(q);
-    const matchIntro = sec.intro?.toLowerCase().includes(q);
-    const matchBullets = sec.bullets?.some(
-      (b) => b.label.toLowerCase().includes(q) || b.desc.toLowerCase().includes(q)
-    );
-    const matchWorkflow = sec.workflowSteps?.some((w) => w.toLowerCase().includes(q));
-    return (
-      matchTitle || matchSummary || matchShows || matchIntro || matchBullets || matchWorkflow
-    );
-  });
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return GUIDE_SECTIONS;
+    return GUIDE_SECTIONS.filter((sec) => {
+      const matchTitle = sec.title.toLowerCase().includes(q);
+      const matchSummary = sec.summary?.toLowerCase().includes(q);
+      const matchShows = sec.whatItShows?.toLowerCase().includes(q);
+      const matchIntro = sec.intro?.toLowerCase().includes(q);
+      const matchBullets = sec.bullets?.some(
+        (b) => b.label.toLowerCase().includes(q) || b.desc.toLowerCase().includes(q)
+      );
+      const matchWorkflow = sec.workflowSteps?.some((w) => w.toLowerCase().includes(q));
+      return (
+        matchTitle || matchSummary || matchShows || matchIntro || matchBullets || matchWorkflow
+      );
+    });
+  }, [searchQuery]);
 
   return (
     <div className="space-y-6">
-      {/* Top Banner & Search */}
-      <div className="cmms-card rounded-md p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded cmms-badge-info text-xs font-mono-tech">
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>INSTRUCTIONS BOOK &bull; ব্যবহারবিধি ও নির্দেশিকা</span>
+      <BreadcrumbBar
+        companyLabel={companyName || companyCode || 'Workspace'}
+        onHome={onNavigate ? () => onNavigate('dashboard') : undefined}
+        segments={[{ id: 'instructions', label: 'Instructions Book' }]}
+        onBack={onNavigate ? () => onNavigate('dashboard') : undefined}
+        rightSlot={
+          <StatusBadge tone="info" icon={<BookOpen className="w-3 h-3" />}>
+            User Guide
+          </StatusBadge>
+        }
+      />
+
+      <PageHeader
+        title="MAINTEX Instructions Book (ব্যবহারবিধি ও নির্দেশিকা)"
+        description="ফ্যাক্টরির ইঞ্জিনিয়ার, সুপারভাইজার, স্টোর কিপার এবং অ্যাডমিনদের জন্য প্রতিটি মডিউলের ধাপে ধাপে ব্যবহারবিধি।"
+        icon={<BookOpen className="w-5 h-5" />}
+        actions={
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="নির্দেশিকা খুঁজুন (যেমন: Store, Asset)..."
+              className="cmms-input !pl-9 !pr-8 text-xs"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-          <h2 className="text-lg font-bold text-[var(--text-primary)]">
-            MAINTEX (Factory Maintenance App)-এর প্রতিটি মেনু, অপশন এবং সেটিংসের কাজ ও ব্যবহারবিধি
-          </h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            ফ্যাক্টরির ইঞ্জিনিয়ার, সুপারভাইজার, স্টোর কিপার এবং অ্যাডমিনদের জন্য সম্পূর্ণ বাংলা অপারেটিং গাইড।
-          </p>
-        </div>
+        }
+      />
 
-        <div className="relative w-full lg:w-72 shrink-0">
-          <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="নির্দেশিকা খুঁজুন (যেমন: Store, Breakdown)..."
-            className="w-full bg-[var(--bg-primary)] border border-[var(--border-color)] focus:border-[var(--accent-color)] rounded pl-9 pr-3 py-2 text-xs text-[var(--text-primary)] focus:outline-hidden"
-          />
-        </div>
-      </div>
-
-      {/* Quick Start Order Highlight Box */}
-      <div className="bg-[var(--accent-color)]/10 border border-[var(--accent-color)]/30 rounded-md p-5 space-y-3">
-        <div className="flex items-center gap-2 text-sm font-bold text-[var(--accent-text)]">
+      {/* Quick Start Order */}
+      <div className="cmms-card overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[var(--border-color)] bg-[var(--accent-soft)] flex items-center gap-2">
           <Lightbulb className="w-4 h-4 text-amber-500 shrink-0" />
-          <span>নতুন ফ্যাক্টরির কাজ শুরু করার সঠিক ক্রম (Quick Start Order):</span>
+          <h3 className="text-xs sm:text-sm font-bold text-[var(--accent-text)]">
+            নতুন ফ্যাক্টরির কাজ শুরু করার সঠিক ক্রম (Quick Start Order)
+          </h3>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded p-3.5 flex items-start gap-3">
-            <span className="w-6 h-6 rounded bg-[var(--accent-color)] text-white font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
+        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--border-color)]">
+          <div className="p-4 flex items-start gap-3">
+            <span className="w-6 h-6 rounded-lg bg-[var(--accent-color)] text-white font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
               1
             </span>
             <p className="text-xs text-[var(--text-primary)] leading-relaxed">
-              প্রথমে <strong className="text-[var(--accent-text)]">Users &amp; Roles</strong> বা{' '}
-              <strong className="text-[var(--accent-text)]">Asset Management &rarr; Sections</strong> থেকে সেকশন
-              তৈরি করুন।
+              প্রথমে <strong className="text-[var(--accent-text)]">Users &amp; Roles</strong> থেকে ডিপার্টমেন্ট এবং{' '}
+              <strong className="text-[var(--accent-text)]">Asset Management &rarr; Sections</strong> থেকে ফ্লোর সেকশন তৈরি করুন।
             </p>
           </div>
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded p-3.5 flex items-start gap-3">
-            <span className="w-6 h-6 rounded bg-[var(--accent-color)] text-white font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
+          <div className="p-4 flex items-start gap-3">
+            <span className="w-6 h-6 rounded-lg bg-[var(--accent-color)] text-white font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
               2
             </span>
             <p className="text-xs text-[var(--text-primary)] leading-relaxed">
-              এরপর <strong className="text-[var(--accent-text)]">Asset Management &rarr; Machines</strong> থেকে
-              মেশিন এবং <strong className="text-[var(--accent-text)]">Spare Parts</strong> থেকে পার্টস যুক্ত করুন।
+              এরপর প্রতিটি সেকশন ফোল্ডারের ভেতরে <strong className="text-[var(--accent-text)]">Machines</strong>,{' '}
+              <strong className="text-[var(--accent-text)]">Components</strong> ও{' '}
+              <strong className="text-[var(--accent-text)]">Spare Parts</strong> যুক্ত করুন।
             </p>
           </div>
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded p-3.5 flex items-start gap-3">
-            <span className="w-6 h-6 rounded bg-[var(--accent-color)] text-white font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
+          <div className="p-4 flex items-start gap-3">
+            <span className="w-6 h-6 rounded-lg bg-[var(--accent-color)] text-white font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
               3
             </span>
             <p className="text-xs text-[var(--text-primary)] leading-relaxed">
-              এরপর থেকে নিয়মিত <strong className="text-[var(--accent-text)]">Maintenance</strong>,{' '}
+              এরপর নিয়মিত <strong className="text-[var(--accent-text)]">Maintenance</strong>,{' '}
               <strong className="text-[var(--accent-text)]">Complaints</strong>,{' '}
-              <strong className="text-[var(--accent-text)]">Store</strong>, এবং{' '}
-              <strong className="text-[var(--accent-text)]">Procurement</strong> ব্যবহার করতে পারবেন।
+              <strong className="text-[var(--accent-text)]">Store</strong> এবং{' '}
+              <strong className="text-[var(--accent-text)]">Procurement</strong> পরিচালনা করুন।
             </p>
           </div>
         </div>
       </div>
 
-      {/* Part 1: Header & Sidebar Controls */}
-      <div className="cmms-card rounded-md p-5 space-y-4">
-        <div className="border-b border-[var(--border-color)] pb-3 flex items-center justify-between">
-          <h3 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
-            ১. লগইন ও অ্যাকাউন্ট সেটিংস (Header &amp; Sidebar Controls)
+      {/* Header & Auth Summary */}
+      <div className="cmms-card overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[var(--border-color)] flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[var(--text-heading)]">
+            ১. লগইন ও ক্লাউড সিঙ্ক সেটিংস (Auth &amp; Cloud Sync)
           </h3>
-          <span className="text-[11px] font-mono-tech text-[var(--accent-text)]">AUTH &amp; CLOUD SYNC</span>
+          <StatusBadge tone="success">Live Cloud Sync</StatusBadge>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded p-4 space-y-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[var(--border-color)]">
+          <div className="p-4 space-y-1.5">
             <div className="flex items-center gap-2 text-xs font-bold text-[var(--accent-text)]">
-              <Mail className="w-4 h-4 text-[var(--accent-color)]" />
-              <span>Sign In / Switch Gmail (বাম নিচে ও ডান উপরে)</span>
+              <Mail className="w-4 h-4 shrink-0" />
+              <span>Sign In / Switch Gmail (বাম সাইডবার ও উপরের মেনু)</span>
             </div>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              আপনার ডিভাইসের যেকোনো Gmail দিয়ে লগইন করতে বা একাধিক Gmail অ্যাকাউন্টের মধ্যে পরিবর্তন
-              (Switch) করতে এটি ব্যবহার করা হয়।
+              আপনার ডিভাইসের যেকোনো Gmail দিয়ে লগইন করতে বা একাধিক Gmail ও কোম্পানি প্রোফাইলের মধ্যে পরিবর্তন (Switch) করতে এটি ব্যবহার করা হয়।
             </p>
           </div>
-
-          <div className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded p-4 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-[var(--accent-text)]">
-              <CloudUpload className="w-4 h-4 text-emerald-500" />
-              <span>Realtime Backup Sync (উপরে ডান পাশে)</span>
+          <div className="p-4 space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+              <CloudUpload className="w-4 h-4 shrink-0" />
+              <span>Cloud Sync (উপরে ডান পাশে)</span>
             </div>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              অ্যাপটি প্রতি ১৫ সেকেন্ডে অটোমেটিক ডাটাবেসের সাথে সিঙ্ক হয়। তবে আপনি যেকোনো মুহূর্তে
-              ম্যানুয়ালি সাথে সাথে ক্লাউড ব্যাকআপ সিঙ্ক করতে চাইলে এই বাটনে ক্লিক করবেন।
+              অ্যাপটি রিয়েল-টাইম Firebase Firestore-এর সাথে স্বয়ংক্রিয়ভাবে সিঙ্ক হয়। প্রয়োজন হলে ম্যানুয়ালি সাথে সাথে ক্লাউড সিঙ্ক করতে Sync বাটনে ক্লিক করুন।
             </p>
           </div>
         </div>
       </div>
 
-      {/* Part 2: 10 Core Sections */}
+      {/* Module Guides */}
       <div className="space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+          <h3 className="text-sm font-bold text-[var(--text-heading)]">
             ২. মূল সেকশনসমূহের কাজ ও ব্যবহারবিধি
           </h3>
-          <span className="text-xs font-mono-tech text-[var(--text-secondary)]">
+          <span className="text-xs font-mono-tech text-[var(--text-secondary)] tabular-nums">
             মোট সেকশন: {filteredSections.length}টি
           </span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredSections.map((sec) => {
-            const Icon = sec.icon;
-            return (
-              <div
-                key={sec.id}
-                className="cmms-card hover:border-[var(--accent-color)]/60 transition-colors rounded-md p-5 flex flex-col justify-between space-y-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3 border-b border-[var(--border-color)] pb-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded bg-[var(--accent-color)]/15 border border-[var(--accent-color)]/30 flex items-center justify-center text-[var(--accent-color)] shrink-0">
+        {filteredSections.length === 0 ? (
+          <div className="cmms-card">
+            <EmptyState
+              icon={<BookOpen className="w-6 h-6" />}
+              title="কোনো নির্দেশিকা পাওয়া যায়নি"
+              description="অন্য কোনো শব্দ দিয়ে সার্চ করুন অথবা ফিল্টার পরিষ্কার করুন।"
+            />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredSections.map((sec) => {
+              const Icon = sec.icon;
+              return (
+                <div key={sec.id} className="cmms-card overflow-hidden flex flex-col">
+                  <div className="px-5 py-4 border-b border-[var(--border-color)] flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
                         <Icon className="w-4 h-4" />
                       </div>
-                      <div>
-                        <span className="text-[10px] font-mono-tech uppercase text-[var(--accent-text)]">
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-mono-tech uppercase text-[var(--accent-text)] font-semibold">
                           সেকশন {sec.numberBn}
                         </span>
-                        <h4 className="text-sm font-bold text-[var(--text-primary)]">{sec.title}</h4>
+                        <h4 className="text-sm font-bold text-[var(--text-heading)] truncate">
+                          {sec.title}
+                        </h4>
                       </div>
                     </div>
 
                     {onNavigate && (
                       <button
+                        type="button"
                         onClick={() => onNavigate(sec.id)}
-                        className="px-2.5 py-1 rounded bg-[var(--bg-secondary)] hover:bg-[var(--accent-color)] text-[var(--accent-text)] hover:text-white border border-[var(--border-color)] text-[11px] font-mono-tech flex items-center gap-1 transition-colors shrink-0"
+                        className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--accent-color)] text-[var(--accent-text)] hover:text-white border border-[var(--border-color)] text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 min-h-[36px] cursor-pointer"
                       >
                         <span>ওপেন করুন</span>
-                        <ArrowRight className="w-3 h-3" />
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
 
-                  {sec.summary && (
-                    <div className="text-xs text-[var(--text-primary)] leading-relaxed">
-                      <span className="font-semibold text-[var(--accent-text)]">কাজ: </span>
-                      {sec.summary}
-                    </div>
-                  )}
+                  <div className="p-5 space-y-3 flex-1">
+                    {sec.summary && (
+                      <p className="text-xs text-[var(--text-primary)] leading-relaxed">
+                        <span className="font-semibold text-[var(--accent-text)]">কাজ: </span>
+                        {sec.summary}
+                      </p>
+                    )}
 
-                  {sec.whatItShows && (
-                    <div className="text-xs text-[var(--text-secondary)] leading-relaxed bg-[var(--bg-primary)] border border-[var(--border-color)] rounded p-3">
-                      <span className="font-semibold text-[var(--text-primary)]">কী দেখায়: </span>
-                      {sec.whatItShows}
-                    </div>
-                  )}
+                    {sec.whatItShows && (
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed pt-2 border-t border-[var(--border-color)]">
+                        <span className="font-semibold text-[var(--text-primary)]">কী দেখায়: </span>
+                        {sec.whatItShows}
+                      </p>
+                    )}
 
-                  {sec.intro && (
-                    <p className="text-xs font-semibold text-[var(--text-secondary)]">{sec.intro}</p>
-                  )}
+                    {sec.intro && (
+                      <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                        {sec.intro}
+                      </p>
+                    )}
 
-                  {sec.bullets && (
-                    <div className="space-y-2">
-                      {sec.bullets.map((b, idx) => (
-                        <div
-                          key={idx}
-                          className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded p-3 text-xs space-y-1"
-                        >
-                          <div className="font-mono-tech font-semibold text-[var(--accent-text)] flex items-center gap-1.5">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-color)] shrink-0" />
-                            <span>{b.label}:</span>
+                    {sec.bullets && (
+                      <div className="divide-y divide-[var(--border-color)] border-t border-[var(--border-color)]">
+                        {sec.bullets.map((b, idx) => (
+                          <div key={idx} className="py-2.5 text-xs space-y-1">
+                            <div className="font-mono-tech font-semibold text-[var(--accent-text)] flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-color)] shrink-0" />
+                              <span>{b.label}</span>
+                            </div>
+                            <p className="text-[var(--text-secondary)] leading-relaxed pl-5">
+                              {b.desc}
+                            </p>
                           </div>
-                          <p className="text-[var(--text-secondary)] leading-relaxed pl-5">{b.desc}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {sec.workflowSteps && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                      {sec.workflowSteps.map((step, idx) => (
-                        <div
-                          key={idx}
-                          className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded p-2.5 flex items-center gap-2.5 text-xs"
-                        >
-                          <span className="w-5 h-5 rounded bg-[var(--accent-color)]/20 border border-[var(--accent-color)]/40 text-[var(--accent-text)] font-mono-tech text-[11px] font-bold flex items-center justify-center shrink-0">
-                            {idx + 1}
-                          </span>
-                          <span className="text-[var(--text-primary)]">{step}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,0 +1,271 @@
+{
+  "entities": {
+    "CompanyProfile": {
+      "title": "CompanyProfile",
+      "description": "Tenant company workspace profile and subscription limits stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "plantLocation": { "type": "string", "maxLength": 300 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "plan": { "type": "string", "enum": ["Free", "Pro", "Enterprise"] },
+        "status": { "type": "string", "enum": ["Active", "Trial", "Past Due", "Suspended"] },
+        "expiresAt": { "type": "string", "maxLength": 32 },
+        "maxMachines": { "type": "number" },
+        "maxUsers": { "type": "number" },
+        "maxStoreItems": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companyCode",
+        "companyName",
+        "plantLocation",
+        "ownerUid",
+        "plan",
+        "status",
+        "expiresAt",
+        "maxMachines",
+        "maxUsers",
+        "maxStoreItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlantMember": {
+      "title": "PlantMember",
+      "description": "Authenticated user membership, role, and shift assignment isolated per company.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "Plant Admin",
+            "Maintenance Engineer",
+            "Production Supervisor",
+            "Store Keeper",
+            "Procurement Officer",
+            "System Admin",
+            "Plant Manager",
+            "Operator"
+          ]
+        },
+        "departmentId": { "type": "number" },
+        "phone": { "type": "string", "maxLength": 40 },
+        "shift": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rlsPolicyLevel": { "type": "string", "enum": ["FULL_RLS_SUPERUSER", "COMPANY_RLS_SCOPED", "SUSPENDED_ACCOUNT"] },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "companyCode",
+        "companyName",
+        "role",
+        "phone",
+        "shift",
+        "rlsPolicyLevel",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyWorkspace": {
+      "title": "CompanyWorkspace",
+      "description": "Consolidated operational CMMS workspace document for a company (assets, maintenance, complaints, store, procurement, documents, logs).",
+      "type": "object",
+      "properties": {
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "departments": { "type": "array" },
+        "users": { "type": "array" },
+        "sections": { "type": "array" },
+        "machines": { "type": "array" },
+        "components": { "type": "array" },
+        "spareParts": { "type": "array" },
+        "breakdownLogs": { "type": "array" },
+        "dailyMaintenance": { "type": "array" },
+        "preventiveSchedules": { "type": "array" },
+        "machineHistory": { "type": "array" },
+        "complaints": { "type": "array" },
+        "spareStock": { "type": "array" },
+        "stockIssues": { "type": "array" },
+        "stockReceives": { "type": "array" },
+        "lowStockAlerts": { "type": "array" },
+        "requisitions": { "type": "array" },
+        "approvals": { "type": "array" },
+        "purchaseHistory": { "type": "array" },
+        "activityLogs": { "type": "array" },
+        "documents": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companyCode",
+        "updatedByUid",
+        "departments",
+        "users",
+        "sections",
+        "machines",
+        "components",
+        "spareParts",
+        "breakdownLogs",
+        "dailyMaintenance",
+        "preventiveSchedules",
+        "machineHistory",
+        "complaints",
+        "spareStock",
+        "stockIssues",
+        "stockReceives",
+        "lowStockAlerts",
+        "requisitions",
+        "approvals",
+        "purchaseHistory",
+        "activityLogs",
+        "documents",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UpdateRequest": {
+      "title": "UpdateRequest",
+      "description": "Feature or update request submitted by plant users to the platform Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "requestCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "senderRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "requestType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetModule": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "priority": { "type": "string", "enum": ["Low", "Normal", "High", "Critical"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["Pending Review", "Approved", "In Progress", "Under Development", "Planned", "Completed", "Completed / Live", "Rejected"] },
+        "superAdminReply": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "requestCode",
+        "companyCode",
+        "companyName",
+        "senderUid",
+        "senderEmail",
+        "senderName",
+        "senderRole",
+        "requestType",
+        "targetModule",
+        "priority",
+        "title",
+        "description",
+        "status",
+        "superAdminReply",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Global or tenant-targeted broadcast banner authored by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "severity": { "type": "string", "enum": ["Info", "Warning", "Critical"] },
+        "targetCompanyCode": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "message",
+        "severity",
+        "targetCompanyCode",
+        "active",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmailBroadcast": {
+      "title": "EmailBroadcast",
+      "description": "Audit log of mass email broadcasts dispatched from the Super Admin Panel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "broadcastCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "bodyText": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "senderEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "targetAudienceLabel": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "recipientCount": { "type": "number" },
+        "recipientEmails": { "type": "array" },
+        "attachments": { "type": "array" },
+        "deliveryMode": { "type": "string", "enum": ["SMTP_VERIFIED", "QUEUED_GMAIL_DISPATCH"] },
+        "sentBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "broadcastCode",
+        "subject",
+        "bodyText",
+        "senderEmail",
+        "senderName",
+        "targetAudienceLabel",
+        "recipientCount",
+        "recipientEmails",
+        "attachments",
+        "deliveryMode",
+        "sentBy",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/companies/{companyCode}": {
+      "schema": { "$ref": "#/entities/CompanyProfile" },
+      "description": "Registered industrial company workspaces and subscription configuration."
+    },
+    "/companies/{companyCode}/members/{uid}": {
+      "schema": { "$ref": "#/entities/PlantMember" },
+      "description": "Company-isolated user memberships, roles, shifts, and suspension status."
+    },
+    "/companies/{companyCode}/workspace/{docId}": {
+      "schema": { "$ref": "#/entities/CompanyWorkspace" },
+      "description": "Real-time operational CMMS data document per company (docId = state)."
+    },
+    "/updateRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/UpdateRequest" },
+      "description": "Plant user feature/update requests tracked by Super Admin."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "System-wide or company-targeted broadcast announcements."
+    },
+    "/emailBroadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/EmailBroadcast" },
+      "description": "Super Admin mass email broadcast audit records."
+    }
+  }
+}

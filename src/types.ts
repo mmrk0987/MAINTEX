@@ -96,92 +96,7 @@ export interface FactoryProfileItem {
   plantLocation: string;
 }
 
-export const REGISTERED_FACTORIES: FactoryProfileItem[] = [
-  {
-    companyCode: 'SQUARE-PHARMA-PLANT',
-    companyName: 'Square Pharmaceuticals Plant',
-    sector: 'Pharmaceuticals & Healthcare',
-    plantLocation: 'Pabna & Kaliakair Industrial Park',
-  },
-  {
-    companyCode: 'BEXIMCO-IND-COMPLEX',
-    companyName: 'Beximco Industrial Complex',
-    sector: 'Textiles, Garments & Pharma',
-    plantLocation: 'Jarun, Kashimpur, Gazipur',
-  },
-  {
-    companyCode: 'AKIJ-PLASTICS-PKG',
-    companyName: 'Akij Plastics & Packaging Ltd',
-    sector: 'Plastics, Polymer & Packaging',
-    plantLocation: 'Tongipara & Trishal Plant',
-  },
-  {
-    companyCode: 'ACI-CONSUMER-UNIT1',
-    companyName: 'ACI Consumer Goods Unit-1',
-    sector: 'FMCG & Chemical Products',
-    plantLocation: 'Narayanganj & Saver Industrial Zone',
-  },
-  {
-    companyCode: 'WALTON-HITECH-IND',
-    companyName: 'Walton High-Tech Industries PLC',
-    sector: 'Electronics, Appliances & Heavy Tech',
-    plantLocation: 'Chandra, Kaliakair, Gazipur',
-  },
-  {
-    companyCode: 'PRAN-IND-PARK',
-    companyName: 'PRAN Industrial Park Narsingdi',
-    sector: 'Food Processing & Beverage',
-    plantLocation: 'Ghorashal & Narsingdi Complex',
-  },
-  {
-    companyCode: 'BASHUNDHARA-PAPER-U2',
-    companyName: 'Bashundhara Paper Mills Unit-2',
-    sector: 'Paper, Tissue & Packaging',
-    plantLocation: 'Meghna Ghat, Munshiganj',
-  },
-  {
-    companyCode: 'BSRM-STEELS-CTG',
-    companyName: 'BSRM Steels Manufacturing Plant',
-    sector: 'Steel, Rebar & Metallurgy',
-    plantLocation: 'Foujdarhat Industrial Area, Chattogram',
-  },
-  {
-    companyCode: 'KAZI-FARMS-GAZIPUR',
-    companyName: 'Kazi Farms Feed & Hatchery Complex',
-    sector: 'Agro-Feed, Hatchery & Food Tech',
-    plantLocation: 'Sreepur & Gazipur Agro Zone',
-  },
-  {
-    companyCode: 'ABUL-KHAIR-STEEL',
-    companyName: 'Abul Khair Steel Products Ltd',
-    sector: 'Corrugated Sheet & Steel Rebar',
-    plantLocation: 'Madambibar, Sitakunda, Chattogram',
-  },
-  {
-    companyCode: 'INCEPTA-PHARMA-DHAMRAI',
-    companyName: 'Incepta Pharmaceuticals Ltd',
-    sector: 'Biotech & Active Pharma Ingredients',
-    plantLocation: 'Dhamrai & Zirani Industrial Belt',
-  },
-  {
-    companyCode: 'PARTEX-BEVERAGE-FAC',
-    companyName: 'Partex Beverage & Foods Plant',
-    sector: 'Beverage, PET Bottles & Packaging',
-    plantLocation: 'Rajendrapur, Gazipur',
-  },
-  {
-    companyCode: 'MEGHNA-IND-COMPLEX',
-    companyName: 'Meghna Group of Industries (MGI)',
-    sector: 'Multi-Industry Manufacturing & Edible Oils',
-    plantLocation: 'Meghna Economic Zone, Narayanganj',
-  },
-  {
-    companyCode: 'CITY-GROUP-FOODS',
-    companyName: 'City Group Consumer Foods & Flour Mill',
-    sector: 'Grain Processing & Consumer Staples',
-    plantLocation: 'Rupganj Industrial Area, Narayanganj',
-  },
-];
+export const REGISTERED_FACTORIES: FactoryProfileItem[] = [];
 
 export interface Department {
   id: number;
@@ -252,6 +167,8 @@ export interface SparePart {
   componentId: number | null;
   machineId: number | null;
   category: string;
+  specification?: string;
+  installedQty?: number;
   unit: string;
   unitCost: number;
   minStockLevel: number;
@@ -296,10 +213,68 @@ export interface PreventiveSchedule {
   machineId: number;
   title: string;
   frequency: string;
+  intervalHours?: number;
+  nextDueRunningHr?: number;
+  lastCompletedRunningHr?: number;
+  lastCompletedAt?: string;
+  notes?: string;
   assignedEngineer: string;
   nextDueDate: string;
   estimatedHours: number;
   complianceStatus: string;
+}
+
+export interface RunningHourPmStatus {
+  intervalHours: number;
+  nextDueRunningHr: number;
+  remainingHours: number;
+  state: 'normal' | 'due_soon' | 'overdue';
+  label: string;
+  complianceStatus: 'On Schedule' | 'Due Now' | 'Overdue';
+}
+
+export function computeRunningHourPmStatus(
+  schedule: PreventiveSchedule,
+  machineOperatingHours: number
+): RunningHourPmStatus {
+  const currentHr = Number(machineOperatingHours) || 0;
+  const intervalHours =
+    Number(schedule.intervalHours) > 0 ? Number(schedule.intervalHours) : 500;
+  const nextDueRunningHr =
+    schedule.nextDueRunningHr !== undefined && schedule.nextDueRunningHr !== null
+      ? Number(schedule.nextDueRunningHr)
+      : currentHr + intervalHours;
+  const remainingHours = Math.round((nextDueRunningHr - currentHr) * 10) / 10;
+
+  if (remainingHours < 0) {
+    return {
+      intervalHours,
+      nextDueRunningHr,
+      remainingHours,
+      state: 'overdue',
+      label: `${remainingHours} hr overdue`,
+      complianceStatus: 'Overdue',
+    };
+  }
+  if (remainingHours <= 50) {
+    const formatted = remainingHours === 0 ? '00' : String(remainingHours);
+    return {
+      intervalHours,
+      nextDueRunningHr,
+      remainingHours,
+      state: 'due_soon',
+      label: `${formatted} hr left (Due Now)`,
+      complianceStatus: 'Due Now',
+    };
+  }
+  return {
+    intervalHours,
+    nextDueRunningHr,
+    remainingHours,
+    state: 'normal',
+    label: `${remainingHours} hr left`,
+    complianceStatus: 'On Schedule',
+  };
 }
 
 export interface MachineHistoryItem {
@@ -311,6 +286,9 @@ export interface MachineHistoryItem {
   technician: string;
   costIncurred: number;
   eventDate: string;
+  runningHrAtCompletion?: number;
+  notes?: string;
+  scheduleId?: number;
 }
 
 export interface ComplaintItem {
@@ -483,7 +461,7 @@ export interface GlobalAnnouncementItem {
 }
 
 export interface SuperAdminSystemHealth {
-  dbStatus: 'Connected' | 'Local Fallback';
+  dbStatus: 'Connected' | 'Local Preview (Sign In Required)';
   databaseEngine: string;
   serverUptimeSeconds: number;
   totalRecordsCount: number;

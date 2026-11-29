@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   Building2,
   Camera,
   CheckCircle2,
@@ -14,7 +13,6 @@ import {
   FileSpreadsheet,
   HardDriveDownload,
   LayoutDashboard,
-  Lock,
   Mail,
   MapPin,
   Megaphone,
@@ -22,29 +20,25 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Send,
   Server,
-  ShieldAlert,
   ShieldCheck,
-  Smartphone,
   Trash2,
   Unlock,
   Upload,
   UserCheck,
   UserX,
   Users,
-  Wrench,
   X,
 } from 'lucide-react';
 import {
-  ActivityLogItem,
   CompanyDirectoryItem,
   CompanySubscriptionConfig,
   EmailBroadcastAttachment,
   EmailBroadcastLogItem,
   GlobalAnnouncementItem,
+  NavSectionId,
   OFFICIAL_SENDER_EMAIL,
   OFFICIAL_SENDER_NAME,
   PLANT_ROLES,
@@ -63,12 +57,33 @@ import {
   loadLocalPlantState,
   recordLocalBackupTimestamp,
   recordLocalEmailBroadcast,
-  restoreAllDeletedCompanyData,
   restoreLocalPlantStateFromBackup,
   toggleLocalAnnouncement,
   updateLocalCompanySubscription,
   updateLocalSuperAdminUser,
 } from '../lib/clientFallbackStore.ts';
+import { formatFirestoreErrorForUi } from '../lib/firebase.ts';
+import {
+  fetchAllWorkspacesForBackupFromFirestore,
+  fetchSuperAdminOverviewFromFirestore,
+  inspectCompanyWorkspaceFromFirestore,
+  isFirestoreReadyForAuth,
+  superAdminCreateAnnouncementInFirestore,
+  superAdminDeleteAnnouncementInFirestore,
+  superAdminRecordEmailBroadcastInFirestore,
+  superAdminRestoreBackupToFirestore,
+  superAdminToggleAnnouncementInFirestore,
+  superAdminUpdateMemberInFirestore,
+  superAdminUpdateSubscriptionInFirestore,
+} from '../lib/firestoreStore.ts';
+import {
+  BreadcrumbBar,
+  EmptyState,
+  FormStepHeader,
+  ModalShell,
+  PageHeader,
+  StatusBadge,
+} from './ui/CmmsPrimitives.tsx';
 
 export type SuperAdminTabId =
   | 'overview'
@@ -124,6 +139,7 @@ interface SuperAdminPanelProps {
   superAdminEmail: string;
   currentPlantData: PlantStateData;
   authedFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  onNavigate?: (section: NavSectionId) => void;
   onSelectCompanyWorkspace: (companyCode: string, companyName: string) => void;
   onDeleteCompanyProfile: (companyCode: string, companyName: string) => Promise<void> | void;
   onOpenCreateCompanyModal: () => void;
@@ -138,6 +154,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   superAdminEmail,
   currentPlantData,
   authedFetch,
+  onNavigate,
   onSelectCompanyWorkspace,
   onDeleteCompanyProfile,
   onOpenCreateCompanyModal,
@@ -179,7 +196,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const [editUserStatus, setEditUserStatus] = useState<'Active' | 'Suspended'>('Active');
   const [savingUser, setSavingUser] = useState(false);
 
-  // Edit Subscription Modal / Inline state
+  // Edit Subscription Modal state
   const [editingSub, setEditingSub] = useState<CompanySubscriptionConfig | null>(null);
   const [savingSub, setSavingSub] = useState(false);
 
@@ -203,6 +220,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const [statusDrafts, setStatusDrafts] = useState<Record<number, string>>({});
 
   // Mass Email Broadcast state
+  const [emailStep, setEmailStep] = useState(0);
   const [emailTargetMode, setEmailTargetMode] = useState<
     'ALL_USERS' | 'BY_COMPANY' | 'BY_ROLE' | 'MANUAL'
   >('ALL_USERS');
@@ -226,15 +244,31 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const fetchOverview = useCallback(async () => {
     setLoadingOverview(true);
     try {
-      const res = await authedFetch('/api/super-admin/overview');
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json') && res.ok) {
-        const data: SuperAdminOverviewData = await res.json();
-        setServerOverview(data);
-        setLiveUptimeOffset(0);
+      if (!isFirestoreReadyForAuth()) {
+        setServerOverview(null);
+        return;
       }
-    } catch {
-      // Fallback handled by buildMergedSuperAdminOverview
+      const data = await fetchSuperAdminOverviewFromFirestore();
+      try {
+        const smtpRes = await authedFetch('/api/super-admin/smtp-status');
+        if (smtpRes.ok) {
+          const smtpJson = await smtpRes.json().catch(() => null);
+          if (smtpJson && typeof smtpJson.smtpConfigured === 'boolean') {
+            data.smtpConfigured = smtpJson.smtpConfigured;
+          }
+        }
+      } catch {
+        // ignore optional SMTP status probe failure
+      }
+      setServerOverview(data);
+      setLiveUptimeOffset(0);
+    } catch (err) {
+      console.error('Super Admin Firestore overview load failed:', err);
+      setServerOverview(null);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to load Super Admin overview from Cloud Firestore: ${formatFirestoreErrorForUi(err)}`,
+      });
     } finally {
       setLoadingOverview(false);
     }
@@ -242,7 +276,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   useEffect(() => {
     fetchOverview();
-  }, [fetchOverview]);
+  }, [fetchOverview, activeCompanyCode]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -321,12 +355,8 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       loading: true,
     });
     try {
-      const res = await authedFetch(
-        `/api/super-admin/inspect/${encodeURIComponent(company.companyCode)}`
-      );
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json') && res.ok) {
-        const state: PlantStateData = await res.json();
+      if (isFirestoreReadyForAuth()) {
+        const state = await inspectCompanyWorkspaceFromFirestore(company.companyCode);
         setInspectTarget({
           companyCode: company.companyCode,
           companyName: company.companyName,
@@ -335,19 +365,24 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         });
         return;
       }
-    } catch {
-      // fallback to local
+      const localState = loadLocalPlantState(undefined, {
+        companyCode: company.companyCode,
+        companyName: company.companyName,
+      });
+      setInspectTarget({
+        companyCode: company.companyCode,
+        companyName: company.companyName,
+        data: localState,
+        loading: false,
+      });
+    } catch (err) {
+      console.error(`Failed to inspect workspace ${company.companyCode} in Firestore:`, err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to inspect ${company.companyCode} in Cloud Firestore: ${formatFirestoreErrorForUi(err)}`,
+      });
+      setInspectTarget(null);
     }
-    const localState = loadLocalPlantState(undefined, {
-      companyCode: company.companyCode,
-      companyName: company.companyName,
-    });
-    setInspectTarget({
-      companyCode: company.companyCode,
-      companyName: company.companyName,
-      data: localState,
-      loading: false,
-    });
   };
 
   const handleSaveUserEdit = async (e: React.FormEvent) => {
@@ -355,6 +390,18 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     if (!editingUser) return;
     setSavingUser(true);
     try {
+      if (isFirestoreReadyForAuth()) {
+        await superAdminUpdateMemberInFirestore(
+          editingUser.uid || '',
+          editingUser.companyCode || activeCompanyCode,
+          {
+            email: editingUser.email,
+            role: editUserRole,
+            shift: editUserShift,
+            status: editUserStatus,
+          }
+        );
+      }
       updateLocalSuperAdminUser(
         editingUser.id,
         editingUser.email,
@@ -365,16 +412,6 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           status: editUserStatus,
         }
       );
-      await authedFetch(`/api/super-admin/users/${editingUser.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          role: editUserRole,
-          shift: editUserShift,
-          status: editUserStatus,
-          companyCode: editingUser.companyCode,
-          companyName: editingUser.companyName,
-        }),
-      }).catch(() => null);
 
       setStatusBanner({
         type: 'success',
@@ -383,6 +420,12 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       setEditingUser(null);
       await fetchOverview();
       await onRefreshGlobalState();
+    } catch (err) {
+      console.error('Failed to update user in Firestore:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to update user ${editingUser.email}: ${formatFirestoreErrorForUi(err)}`,
+      });
     } finally {
       setSavingUser(false);
     }
@@ -394,27 +437,37 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     const nextStatus: 'Active' | 'Suspended' =
       currentStatus === 'Suspended' ? 'Active' : 'Suspended';
 
-    updateLocalSuperAdminUser(u.id, u.email, u.companyCode || activeCompanyCode, {
-      role: u.role,
-      shift: u.shift,
-      status: nextStatus,
-    });
-    await authedFetch(`/api/super-admin/users/${u.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
+    try {
+      if (isFirestoreReadyForAuth()) {
+        await superAdminUpdateMemberInFirestore(
+          u.uid || '',
+          u.companyCode || activeCompanyCode,
+          {
+            email: u.email,
+            role: u.role,
+            shift: u.shift,
+            status: nextStatus,
+          }
+        );
+      }
+      updateLocalSuperAdminUser(u.id, u.email, u.companyCode || activeCompanyCode, {
         role: u.role,
         shift: u.shift,
         status: nextStatus,
-        companyCode: u.companyCode,
-        companyName: u.companyName,
-      }),
-    }).catch(() => null);
+      });
 
-    setStatusBanner({
-      type: nextStatus === 'Suspended' ? 'warning' : 'success',
-      text: `User account ${u.email} is now marked as [${nextStatus}].`,
-    });
-    await fetchOverview();
+      setStatusBanner({
+        type: nextStatus === 'Suspended' ? 'warning' : 'success',
+        text: `User account ${u.email} is now marked as [${nextStatus}].`,
+      });
+      await fetchOverview();
+    } catch (err) {
+      console.error('Failed to toggle user status in Firestore:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to update user ${u.email}: ${formatFirestoreErrorForUi(err)}`,
+      });
+    }
   };
 
   const handleSaveSubscription = async (e: React.FormEvent) => {
@@ -422,14 +475,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     if (!editingSub) return;
     setSavingSub(true);
     try {
+      if (isFirestoreReadyForAuth()) {
+        await superAdminUpdateSubscriptionInFirestore(editingSub.companyCode, editingSub);
+      }
       updateLocalCompanySubscription(editingSub.companyCode, editingSub);
-      await authedFetch(
-        `/api/super-admin/subscriptions/${encodeURIComponent(editingSub.companyCode)}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(editingSub),
-        }
-      ).catch(() => null);
 
       setStatusBanner({
         type: 'success',
@@ -437,6 +486,12 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       });
       setEditingSub(null);
       await fetchOverview();
+    } catch (err) {
+      console.error('Failed to save subscription in Firestore:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to save subscription for ${editingSub.companyCode}: ${formatFirestoreErrorForUi(err)}`,
+      });
     } finally {
       setSavingSub(false);
     }
@@ -445,21 +500,28 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const handleTriggerManualBackup = async (targetCode: string) => {
     setRunningBackup(true);
     try {
-      recordLocalBackupTimestamp();
       let backupPayload: any = null;
-      try {
-        const res = await authedFetch('/api/super-admin/backup', {
-          method: 'POST',
-          body: JSON.stringify({ companyCode: targetCode }),
-        });
-        if (res.ok) {
-          backupPayload = await res.json();
+      if (isFirestoreReadyForAuth()) {
+        if (targetCode === 'ALL') {
+          const fsOverview = await fetchSuperAdminOverviewFromFirestore();
+          const fsStates = await fetchAllWorkspacesForBackupFromFirestore();
+          backupPayload = {
+            backupTimestamp: new Date().toISOString(),
+            scope: 'ALL',
+            triggeredBy: superAdminEmail,
+            data: fsOverview,
+            allCompanyStates: fsStates,
+          };
+        } else {
+          const singleState = await inspectCompanyWorkspaceFromFirestore(targetCode);
+          backupPayload = {
+            backupTimestamp: new Date().toISOString(),
+            scope: targetCode,
+            triggeredBy: superAdminEmail,
+            data: singleState,
+          };
         }
-      } catch {
-        // fallback below
-      }
-
-      if (!backupPayload) {
+      } else {
         backupPayload = {
           backupTimestamp: new Date().toISOString(),
           scope: targetCode,
@@ -469,11 +531,12 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               ? overview
               : loadLocalPlantState(undefined, { companyCode: targetCode }),
         };
+        if (targetCode === 'ALL') {
+          backupPayload.allCompanyStates = getAllLocalStorageCompanyStates();
+        }
       }
 
-      if (targetCode === 'ALL') {
-        backupPayload.allCompanyStates = getAllLocalStorageCompanyStates();
-      }
+      recordLocalBackupTimestamp();
 
       const blob = new Blob([JSON.stringify(backupPayload, null, 2)], {
         type: 'application/json',
@@ -488,9 +551,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
       setStatusBanner({
         type: 'success',
-        text: `Manual database backup completed & downloaded for [${targetCode === 'ALL' ? 'All Registered Companies' : targetCode}].`,
+        text: `Manual Firestore backup completed & downloaded for [${targetCode === 'ALL' ? 'All Registered Companies' : targetCode}].`,
       });
       await fetchOverview();
+    } catch (err) {
+      console.error('Manual Firestore backup failed:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Manual Firestore backup failed: ${formatFirestoreErrorForUi(err)}`,
+      });
     } finally {
       setRunningBackup(false);
     }
@@ -501,6 +570,17 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     if (!noticeTitle.trim() || !noticeMessage.trim()) return;
     setPublishingNotice(true);
     try {
+      if (isFirestoreReadyForAuth()) {
+        await superAdminCreateAnnouncementInFirestore(
+          {
+            title: noticeTitle,
+            message: noticeMessage,
+            severity: noticeSeverity,
+            targetCompanyCode: noticeTargetCompany,
+          },
+          superAdminEmail
+        );
+      }
       createLocalAnnouncement(
         {
           title: noticeTitle,
@@ -510,15 +590,6 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         },
         superAdminEmail
       );
-      await authedFetch('/api/super-admin/announcements', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: noticeTitle,
-          message: noticeMessage,
-          severity: noticeSeverity,
-          targetCompanyCode: noticeTargetCompany,
-        }),
-      }).catch(() => null);
 
       setNoticeTitle('');
       setNoticeMessage('');
@@ -528,6 +599,12 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       });
       await fetchOverview();
       await onRefreshGlobalState();
+    } catch (err) {
+      console.error('Failed to publish announcement to Firestore:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to publish broadcast notice: ${formatFirestoreErrorForUi(err)}`,
+      });
     } finally {
       setPublishingNotice(false);
     }
@@ -535,22 +612,37 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   const handleToggleAnnouncement = async (item: GlobalAnnouncementItem) => {
     const nextActive = !item.active;
-    toggleLocalAnnouncement(item.id, nextActive);
-    await authedFetch(`/api/super-admin/announcements/${item.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ active: nextActive }),
-    }).catch(() => null);
-    await fetchOverview();
-    await onRefreshGlobalState();
+    try {
+      if (isFirestoreReadyForAuth()) {
+        await superAdminToggleAnnouncementInFirestore(item.id, nextActive);
+      }
+      toggleLocalAnnouncement(item.id, nextActive);
+      await fetchOverview();
+      await onRefreshGlobalState();
+    } catch (err) {
+      console.error('Failed to toggle announcement in Firestore:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to update announcement status: ${formatFirestoreErrorForUi(err)}`,
+      });
+    }
   };
 
   const handleDeleteAnnouncement = async (id: number) => {
-    deleteLocalAnnouncement(id);
-    await authedFetch(`/api/super-admin/announcements/${id}`, {
-      method: 'DELETE',
-    }).catch(() => null);
-    await fetchOverview();
-    await onRefreshGlobalState();
+    try {
+      if (isFirestoreReadyForAuth()) {
+        await superAdminDeleteAnnouncementInFirestore(id);
+      }
+      deleteLocalAnnouncement(id);
+      await fetchOverview();
+      await onRefreshGlobalState();
+    } catch (err) {
+      console.error('Failed to delete announcement in Firestore:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to delete announcement: ${formatFirestoreErrorForUi(err)}`,
+      });
+    }
   };
 
   const handleExportAuditLogsCsv = () => {
@@ -594,7 +686,6 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   const activeBroadcastCount = overview.announcements.filter((a) => a.active).length;
 
-  // Deduplicated unique user emails across all companies for Mass Email Broadcast (strictly excluding demo / fake addresses)
   const uniqueDirectoryUsers = useMemo(() => {
     const map = new Map<string, PlantUser>();
     for (const u of overview.allUsers) {
@@ -797,23 +888,34 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       );
 
       const finalRecord = serverRecord || localRec;
+      if (isFirestoreReadyForAuth()) {
+        await superAdminRecordEmailBroadcastInFirestore(finalRecord, superAdminEmail);
+      }
       setLastDispatchedRecord({
         record: finalRecord,
         attachments: currentAttachments,
       });
       setConfirmSendModalOpen(false);
+      setEmailStep(0);
       setStatusBanner({
         type: 'success',
         text:
           finalRecord.deliveryMode === 'SMTP_VERIFIED'
             ? `Mass Email [${finalRecord.broadcastCode}] sent via "${OFFICIAL_SENDER_NAME} <${OFFICIAL_SENDER_EMAIL}>" to ${finalRecord.recipientCount} user(s) in BCC!`
-            : `Mass Email [${finalRecord.broadcastCode}] prepared from "${OFFICIAL_SENDER_NAME} <${OFFICIAL_SENDER_EMAIL}>" for ${finalRecord.recipientCount} user(s). Click "Send via Gmail (${OFFICIAL_SENDER_EMAIL})" below to dispatch immediately!`,
+            : `Mass Email [${finalRecord.broadcastCode}] prepared from "${OFFICIAL_SENDER_NAME} <${OFFICIAL_SENDER_EMAIL}>" for ${finalRecord.recipientCount} user(s). Click "Open in Gmail" below to dispatch!`,
       });
       setEmailSubject('');
       setEmailBodyText('');
       setEmailAttachments([]);
       await fetchOverview();
       await onRefreshGlobalState();
+    } catch (err) {
+      console.error('Failed to record email broadcast in Firestore:', err);
+      setConfirmSendModalOpen(false);
+      setStatusBanner({
+        type: 'warning',
+        text: `Failed to save email broadcast to Cloud Firestore: ${formatFirestoreErrorForUi(err)}`,
+      });
     } finally {
       setSendingEmailBroadcast(false);
     }
@@ -828,145 +930,167 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   }[] = [
     {
       id: 'overview',
-      label: 'Super Admin Dashboard',
-      subtitle: 'Executive KPIs & Controls',
+      label: 'Executive Overview',
+      subtitle: 'KPIs & Controls',
       icon: LayoutDashboard,
     },
     {
       id: 'email-broadcast',
       label: 'Mass Email Broadcast',
-      subtitle: 'MAINTEX ADMINISTRATION Mail',
+      subtitle: 'MAINTEX Mail (BCC)',
       icon: Mail,
       badge: uniqueDirectoryUsers.length,
     },
     {
       id: 'users',
-      label: 'All User Email List',
-      subtitle: 'Roles, Status & Suspension',
+      label: 'All User Directory',
+      subtitle: 'Roles & Access Status',
       icon: Users,
       badge: overview.allUsers.length,
     },
     {
       id: 'companies',
       label: 'All Company List',
-      subtitle: 'Full Info & Workspace Bypass',
+      subtitle: 'Workspaces & Bypass',
       icon: Building2,
       badge: overview.companies.length,
     },
     {
       id: 'subscriptions',
-      label: 'Subscription & Usage',
-      subtitle: 'Plans, Expiry & Quotas',
+      label: 'Plans & Usage Quotas',
+      subtitle: 'Tier & Limit Control',
       icon: CreditCard,
     },
     {
       id: 'health',
-      label: 'System Health & DB',
-      subtitle: 'Cloud SQL, Uptime & Backups',
+      label: 'System Health & Backups',
+      subtitle: 'Firestore & Snapshots',
       icon: Database,
       badge: overview.systemHealth.totalRecordsCount,
     },
     {
       id: 'audit',
       label: 'Global Audit Trail',
-      subtitle: 'Cross-Company Action Logs',
+      subtitle: 'Cross-Company Logs',
       icon: Activity,
       badge: overview.globalLogs.length,
     },
     {
       id: 'announcements',
-      label: 'Announcements & Approvals',
-      subtitle: 'Broadcasts & Update Requests',
+      label: 'Notices & Approvals',
+      subtitle: 'Banners & Requests',
       icon: Megaphone,
       badge: pendingUpdateCount > 0 ? pendingUpdateCount : activeBroadcastCount,
     },
   ];
 
+  const activeTabMeta = SIDEBAR_TABS.find((t) => t.id === activeTab) || SIDEBAR_TABS[0];
+
+  const handleRestoreJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      if (isFirestoreReadyForAuth()) {
+        await superAdminRestoreBackupToFirestore(json);
+      }
+      const result = restoreLocalPlantStateFromBackup(json);
+
+      if (result.success) {
+        setStatusBanner({
+          type: 'success',
+          text: `Backup restored cleanly! (${result.restoredCompanies.length || 1} company profile, ${result.userCount} users, ${result.machineCount} machines)`,
+        });
+        await fetchOverview();
+        await onRefreshGlobalState();
+      } else {
+        setStatusBanner({
+          type: 'warning',
+          text: `Restore failed: ${result.message}`,
+        });
+      }
+    } catch (err: any) {
+      console.error('Backup restore to Firestore failed:', err);
+      setStatusBanner({
+        type: 'warning',
+        text: `Restore failed: ${formatFirestoreErrorForUi(err)}`,
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   return (
     <div className="space-y-5">
-      {/* Top Executive Super Admin Header Bar */}
-      <div className="cmms-card rounded-md p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tech uppercase px-2.5 py-0.5 rounded cmms-badge-info font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              MAINTEX SUPER ADMIN PANEL
-            </span>
-            <span className="text-xs font-mono-tech text-[var(--text-secondary)]">
-              Root Account: <strong className="text-[var(--text-primary)]">{superAdminEmail}</strong>
-            </span>
-            <span aria-hidden="true" className="text-[var(--text-muted)]">
-              &bull;
-            </span>
-            <span className="text-xs font-mono-tech text-[var(--text-secondary)]">
-              DB Status:{' '}
-              <strong className="text-emerald-600 dark:text-emerald-400">
-                {overview.systemHealth.dbStatus}
-              </strong>
-            </span>
-          </div>
-          <h2 className="text-lg font-bold text-[var(--text-primary)]">
-            Multi-Company Command Center, Access Control &amp; Cloud SQL Governance
-          </h2>
-        </div>
+      <BreadcrumbBar
+        companyLabel={activeCompanyCode || 'Platform Root'}
+        onHome={onNavigate ? () => onNavigate('dashboard') : undefined}
+        onBack={activeTab !== 'overview' ? () => setActiveTab('overview') : undefined}
+        segments={[
+          {
+            id: 'super-admin',
+            label: 'Super Admin',
+            onClick: activeTab !== 'overview' ? () => setActiveTab('overview') : undefined,
+          },
+          ...(activeTab !== 'overview' ? [{ id: activeTab, label: activeTabMeta.label }] : []),
+        ]}
+        rightSlot={
+          <StatusBadge
+            tone={overview.systemHealth.dbStatus === 'Connected' ? 'success' : 'warning'}
+          >
+            Firestore: {overview.systemHealth.dbStatus}
+          </StatusBadge>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={async () => {
-              restoreAllDeletedCompanyData();
-              setStatusBanner({
-                type: 'success',
-                text: '✅ সকল ডিলিট হওয়া কোম্পানি ও ডাটা সফলভাবে পুনরুদ্ধার করা হয়েছে! (All deleted company profiles & industrial factory data restored).',
-              });
-              await fetchOverview();
-              await onRefreshGlobalState();
-            }}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shadow-sm"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Restore All Companies &amp; Data</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('email-broadcast')}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Mail className="w-3.5 h-3.5" />
-            <span>Send Mass Email ({uniqueDirectoryUsers.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={fetchOverview}
-            disabled={loadingOverview}
-            className="flex items-center gap-1.5 px-3 py-2 rounded bg-[var(--bg-secondary)] hover:opacity-90 border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] transition-colors whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
-            <span>Refresh Telemetry</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleTriggerManualBackup('ALL')}
-            disabled={runningBackup}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded bg-[var(--bg-secondary)] hover:opacity-90 border border-[var(--border-color)] text-xs font-semibold text-[var(--accent-text)] transition-colors whitespace-nowrap"
-          >
-            <HardDriveDownload className="w-3.5 h-3.5" />
-            <span>{runningBackup ? 'Backing Up...' : 'Backup All Companies (.JSON)'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenCreateCompanyModal}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded bg-[var(--accent-color)] hover:opacity-95 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Company Workspace</span>
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title="Super Admin Command Center"
+        description={`Root Account: ${superAdminEmail} — Multi-company governance, user RBAC, backups, and official broadcasts.`}
+        icon={<ShieldCheck className="w-5 h-5" />}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('email-broadcast')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>Mass Email ({uniqueDirectoryUsers.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={fetchOverview}
+              disabled={loadingOverview}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] min-h-[40px] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTriggerManualBackup('ALL')}
+              disabled={runningBackup}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold text-[var(--accent-text)] min-h-[40px] cursor-pointer"
+            >
+              <HardDriveDownload className="w-3.5 h-3.5" />
+              <span>{runningBackup ? 'Backing Up...' : 'Backup All (.JSON)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCreateCompanyModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Company</span>
+            </button>
+          </>
+        }
+      />
 
       {statusBanner && (
         <div
-          className={`p-3.5 rounded-md flex items-center justify-between gap-3 text-xs font-medium ${
+          className={`p-3.5 rounded-xl flex items-center justify-between gap-3 text-xs font-medium ${
             statusBanner.type === 'warning'
               ? 'cmms-badge-warning'
               : statusBanner.type === 'info'
@@ -974,31 +1098,32 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               : 'cmms-badge-success'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{statusBanner.text}</span>
+            <span className="break-words">{statusBanner.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setStatusBanner(null)}
-            className="text-xs underline font-mono-tech"
+            className="text-xs underline font-mono-tech shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Dedicated Responsive Super Admin Sidebar + Main Viewport Layout */}
+      {/* Dedicated Responsive Super Admin Folder Navigation + Main Viewport */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Dedicated Super Admin Sidebar (3 Columns on Desktop) */}
-        <aside className="lg:col-span-3 cmms-card rounded-md p-3 space-y-1.5">
+        <aside className="lg:col-span-3 cmms-card p-3 space-y-1.5">
           <div className="px-2.5 py-2 border-b border-[var(--border-color)] flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Admin Controls
+              Admin Folders
             </span>
-            <span className="text-[11px] font-mono-tech text-[var(--text-muted)]">8 Modules</span>
+            <span className="text-[11px] font-mono-tech text-[var(--text-muted)]">
+              {SIDEBAR_TABS.length}
+            </span>
           </div>
-          <nav className="flex lg:flex-col gap-1 overflow-x-auto pt-1">
+          <nav className="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar pt-1">
             {SIDEBAR_TABS.map((tab) => {
               const Icon = tab.icon;
               const isSelected = activeTab === tab.id;
@@ -1007,16 +1132,16 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full text-left px-3 py-2.5 rounded transition-colors flex items-center justify-between gap-2 whitespace-nowrap lg:whitespace-normal ${
+                  className={`text-left px-3 py-2.5 rounded-lg transition-colors flex items-center justify-between gap-2 whitespace-nowrap lg:whitespace-normal shrink-0 lg:w-full min-h-[42px] cursor-pointer ${
                     isSelected
-                      ? 'cmms-badge-info border-l-2 border-l-[var(--accent-color)]'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-bold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
-                        isSelected ? 'text-[var(--accent-color)]' : 'text-[var(--text-muted)]'
+                        isSelected ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]'
                       }`}
                     />
                     <div className="min-w-0">
@@ -1027,7 +1152,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     </div>
                   </div>
                   {tab.badge !== undefined && (
-                    <span className="text-[11px] font-mono-tech font-semibold text-[var(--text-secondary)] shrink-0">
+                    <span className="text-[11px] font-mono-tech font-semibold text-[var(--text-secondary)] shrink-0 tabular-nums">
                       {tab.badge}
                     </span>
                   )}
@@ -1037,28 +1162,27 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           </nav>
         </aside>
 
-        {/* Right Super Admin Viewport (9 Columns on Desktop) */}
+        {/* Main Super Admin Viewport */}
         <section className="lg:col-span-9 space-y-5 min-w-0">
           {/* =================================================================
               TAB 1: OVERVIEW DASHBOARD
               ================================================================= */}
           {activeTab === 'overview' && (
             <div className="space-y-5">
-              {/* Top 6 KPI Metric Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                <div className="cmms-card rounded-md p-4 flex flex-col justify-between">
+                <div className="cmms-card p-4 flex flex-col justify-between">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
                     <span>Registered Companies</span>
                     <Building2 className="w-4 h-4 text-[var(--accent-color)]" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-primary)]">
+                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.companies.length}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('companies')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       Inspect All &rarr;
                     </button>
@@ -1068,24 +1192,24 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 flex flex-col justify-between">
+                <div className="cmms-card p-4 flex flex-col justify-between">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
                     <span>Total User Emails</span>
                     <Users className="w-4 h-4 text-emerald-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-primary)]">
+                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.allUsers.length}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('users')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       Manage Users &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-2 text-[11px] text-[var(--text-muted)] tabular-nums">
                     {
                       overview.allUsers.filter(
                         (u) =>
@@ -1103,128 +1227,129 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 flex flex-col justify-between">
+                <div className="cmms-card p-4 flex flex-col justify-between">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>PostgreSQL Total Records</span>
+                    <span>Firestore Total Records</span>
                     <Database className="w-4 h-4 text-[var(--accent-color)]" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-primary)]">
+                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.systemHealth.totalRecordsCount}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('health')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       DB Health &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)] font-mono-tech">
-                    Uptime:{' '}
-                    {formatUptime(overview.systemHealth.serverUptimeSeconds + liveUptimeOffset)}
+                  <div className="mt-2 text-[11px] text-[var(--text-muted)] font-mono-tech tabular-nums">
+                    Uptime: {formatUptime(overview.systemHealth.serverUptimeSeconds + liveUptimeOffset)}
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 flex flex-col justify-between">
+                <div className="cmms-card p-4 flex flex-col justify-between">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
                     <span>Active Subscriptions</span>
                     <CreditCard className="w-4 h-4 text-emerald-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-primary)]">
+                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.subscriptions.filter((s) => s.status === 'Active').length}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('subscriptions')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       Configure Plans &rarr;
                     </button>
                   </div>
                   <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-                    Free / Pro / Enterprise quota enforcement
+                    Free / Pro / Enterprise quota control
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 flex flex-col justify-between">
+                <div className="cmms-card p-4 flex flex-col justify-between">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>Global Audit Trail Events</span>
+                    <span>Global Audit Events</span>
                     <Activity className="w-4 h-4 text-amber-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-primary)]">
+                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.globalLogs.length}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('audit')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       Audit Trail &rarr;
                     </button>
                   </div>
                   <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-                    Cross-company mutations &amp; security logs
+                    Cross-company mutations &amp; logs
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 flex flex-col justify-between">
+                <div className="cmms-card p-4 flex flex-col justify-between">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
                     <span>Pending Update Approvals</span>
                     <MessageSquarePlus className="w-4 h-4 text-amber-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-primary)]">
+                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {pendingUpdateCount}
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('announcements')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       Review Queue &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-2 text-[11px] text-[var(--text-muted)] tabular-nums">
                     {activeBroadcastCount} active broadcast banner(s)
                   </div>
                 </div>
               </div>
 
-              {/* Quick Company Directory Preview & Recent Audit Activity */}
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-                <div className="cmms-card rounded-md overflow-hidden">
+                <div className="cmms-card overflow-hidden">
                   <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
                       Registered Company Workspaces
                     </h3>
                     <button
                       type="button"
                       onClick={() => setActiveTab('companies')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       View All ({overview.companies.length})
                     </button>
                   </div>
                   <div className="divide-y divide-[var(--border-color)]">
                     {overview.companies.length === 0 ? (
-                      <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
-                        No registered companies yet. Click &ldquo;New Company Workspace&rdquo; to
-                        create one.
-                      </div>
+                      <EmptyState
+                        icon={<Building2 className="w-6 h-6" />}
+                        title="No companies registered yet"
+                        description="Create a new isolated company workspace to onboard a plant."
+                        actionLabel="New Company"
+                        onAction={onOpenCreateCompanyModal}
+                      />
                     ) : (
                       overview.companies.slice(0, 5).map((comp) => (
                         <div
                           key={comp.companyCode}
-                          className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[var(--bg-secondary)] transition-colors"
+                          className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[var(--bg-secondary)]/50 transition-colors"
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-bold text-[var(--text-primary)] truncate">
                               {comp.companyName}
                             </div>
-                            <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                            <div className="text-[11px] font-mono-tech text-[var(--text-secondary)] truncate">
                               {comp.companyCode} &middot; {comp.userCount} Users &middot;{' '}
                               {comp.machineCount} Machines
                             </div>
@@ -1233,7 +1358,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => handleInspectWorkspace(comp)}
-                              className="px-2.5 py-1 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-color)]"
+                              className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-color)] min-h-[36px] cursor-pointer"
                             >
                               Inspect
                             </button>
@@ -1242,9 +1367,9 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               onClick={() =>
                                 onSelectCompanyWorkspace(comp.companyCode, comp.companyName)
                               }
-                              className="px-2.5 py-1 rounded bg-[var(--accent-color)] text-white text-[11px] font-semibold"
+                              className="px-3 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[36px] cursor-pointer"
                             >
-                              Bypass &rarr;
+                              Open &rarr;
                             </button>
                           </div>
                         </div>
@@ -1253,108 +1378,103 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md overflow-hidden">
+                <div className="cmms-card overflow-hidden">
                   <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
                       Latest Cross-Company Audit Events
                     </h3>
                     <button
                       type="button"
                       onClick={() => setActiveTab('audit')}
-                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                      className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       Full Audit Log
                     </button>
                   </div>
-                  <div className="divide-y divide-[var(--border-color)]">
-                    {overview.globalLogs.slice(0, 5).map((log) => (
-                      <div key={`${log.id}-${log.createdAt}`} className="px-4 py-2.5 space-y-0.5">
-                        <div className="flex items-center justify-between text-[11px] font-mono-tech">
-                          <span className="font-semibold text-[var(--accent-text)]">
-                            [{log.companyCode || 'GLOBAL'}] {log.action}
-                          </span>
-                          <span className="text-[var(--text-muted)]">
-                            {new Date(log.createdAt).toLocaleTimeString()}
-                          </span>
+                  {overview.globalLogs.length === 0 ? (
+                    <EmptyState
+                      icon={<Activity className="w-6 h-6" />}
+                      title="No audit events recorded yet"
+                      description="Mutations across company workspaces will appear here automatically."
+                    />
+                  ) : (
+                    <div className="divide-y divide-[var(--border-color)]">
+                      {overview.globalLogs.slice(0, 5).map((log) => (
+                        <div key={`${log.id}-${log.createdAt}`} className="px-4 py-3 space-y-0.5">
+                          <div className="flex items-center justify-between text-[11px] font-mono-tech gap-2">
+                            <span className="font-semibold text-[var(--accent-text)] truncate">
+                              [{log.companyCode || 'GLOBAL'}] {log.action}
+                            </span>
+                            <span className="text-[var(--text-muted)] shrink-0 tabular-nums">
+                              {new Date(log.createdAt).toLocaleTimeString()}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[var(--text-primary)] truncate">
+                            {log.details}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] font-mono-tech truncate">
+                            {log.actorEmail} &middot; {log.actorRole}
+                          </div>
                         </div>
-                        <div className="text-xs text-[var(--text-primary)] truncate">
-                          {log.details}
-                        </div>
-                        <div className="text-[11px] text-[var(--text-secondary)] font-mono-tech">
-                          {log.actorEmail} &middot; {log.actorRole}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           )}
 
           {/* =================================================================
-              TAB 1B: MASS EMAIL BROADCAST SYSTEM (MAINTEX ADMINISTRATION)
+              TAB 2: MASS EMAIL BROADCAST (STEP-BY-STEP WORKFLOW)
               ================================================================= */}
           {activeTab === 'email-broadcast' && (
             <div className="space-y-5">
-              {/* Official Sender Identity Card */}
-              <div className="cmms-card rounded-md p-5 border-l-4 border-l-[var(--accent-color)] space-y-3">
+              {/* Official Sender Banner */}
+              <div className="cmms-card p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1">
+                  <div className="space-y-1.5 max-w-xl">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-mono-tech font-bold uppercase cmms-badge-info">
-                        <Mail className="w-3.5 h-3.5" />
-                        OFFICIAL SENDER IDENTITY CONFIGURED
-                      </span>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-mono-tech font-semibold cmms-badge-success">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        BCC Multi-Company Privacy Active
-                      </span>
+                      <StatusBadge tone="info" icon={<Mail className="w-3.5 h-3.5" />}>
+                        {OFFICIAL_SENDER_NAME} &lt;{OFFICIAL_SENDER_EMAIL}&gt;
+                      </StatusBadge>
+                      <StatusBadge tone="success" icon={<ShieldCheck className="w-3.5 h-3.5" />}>
+                        BCC Privacy Active
+                      </StatusBadge>
                     </div>
-                    <h3 className="text-base font-bold text-[var(--text-primary)]">
+                    <h3 className="text-base font-bold text-[var(--text-heading)]">
                       Mass Email Broadcast &amp; File Attachment System
                     </h3>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      সব ইউজারের কাছে এক ক্লিকে অফিশিয়াল ইমেইল এবং ফাইল অ্যাটাচমেন্ট (PDF, Excel, Image, Word) পাঠান। প্রতিটি ইমেইল{' '}
-                      <strong className="text-[var(--text-primary)]">BCC (Blind Carbon Copy)</strong>{' '}
-                      হিসেবে পাঠানো হয়, তাই এক কোম্পানির ইউজার অন্য কারো ইমেইল দেখতে পাবে না।
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                      সকল প্রাপককে <strong>BCC</strong>-তে রেখে নিরাপদভাবে অফিশিয়াল ইমেইল ও অ্যাটাচমেন্ট পাঠান—এক কোম্পানির ইউজার অন্য কারো ঠিকানা দেখতে পাবেন না।
                     </p>
                   </div>
 
-                  <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs space-y-1 min-w-[280px]">
-                    <div className="text-[10px] font-mono-tech uppercase text-[var(--text-muted)]">
-                      Standard Official From Header
+                  <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs space-y-1 min-w-[230px]">
+                    <div className="text-[11px] text-[var(--text-muted)]">Selected Audience</div>
+                    <div className="text-lg font-bold font-mono-tech text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {finalRecipientEmails.length} User(s) in BCC
                     </div>
-                    <div className="font-bold text-sm text-[var(--text-primary)]">
-                      {OFFICIAL_SENDER_NAME}
-                    </div>
-                    <div className="font-mono-tech text-xs text-[var(--accent-text)]">
-                      &lt;{OFFICIAL_SENDER_EMAIL}&gt;
-                    </div>
-                    <div className="text-[11px] text-[var(--text-secondary)] pt-1 border-t border-[var(--border-color)] flex items-center justify-between">
-                      <span>Selected Recipients:</span>
-                      <strong className="font-mono-tech text-emerald-500">
-                        {finalRecipientEmails.length} User(s) in BCC
-                      </strong>
+                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                      {targetAudienceSummaryLabel}
                     </div>
                   </div>
                 </div>
 
-                {/* Action Banner for Last Dispatched Email */}
                 {lastDispatchedRecord && (
-                  <div className="p-4 rounded-md bg-[var(--bg-primary)] border-2 border-emerald-500/50 flex flex-wrap items-center justify-between gap-4">
+                  <div className="p-4 rounded-xl cmms-badge-success flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-500">
-                        <CheckCircle2 className="w-4 h-4" />
+                      <div className="flex items-center gap-2 text-xs font-bold">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>
-                          Ready to Dispatch [{lastDispatchedRecord.record.broadcastCode}] — &ldquo;
-                          {lastDispatchedRecord.record.subject}&rdquo; ({lastDispatchedRecord.record.recipientCount}{' '}
-                          BCC Recipients)
+                          Ready [{lastDispatchedRecord.record.broadcastCode}] — &ldquo;
+                          {lastDispatchedRecord.record.subject}&rdquo; (
+                          {lastDispatchedRecord.record.recipientCount} BCC)
                         </span>
                       </div>
-                      <p className="text-xs text-[var(--text-secondary)]">
+                      <p className="text-xs opacity-90">
                         {lastDispatchedRecord.record.deliveryMode === 'SMTP_VERIFIED'
-                          ? `ইমেইলটি সার্ভারের মাধ্যমে "${OFFICIAL_SENDER_NAME} <${OFFICIAL_SENDER_EMAIL}>" থেকে পাঠানো হয়েছে।`
-                          : `সরাসরি আপনার "${OFFICIAL_SENDER_EMAIL}" অ্যাকাউন্ট থেকে সব ইউজারের কাছে পাঠাতে নিচের সবুজ বাটনে ক্লিক করুন (সব BCC প্রাপক ও মেসেজ অটো-সেট করা আছে):`}
+                          ? `Sent via "${OFFICIAL_SENDER_NAME} <${OFFICIAL_SENDER_EMAIL}>".`
+                          : `Click "Open in Gmail" to send immediately from ${OFFICIAL_SENDER_EMAIL} with pre-filled BCC recipients.`}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1367,10 +1487,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3.5 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 min-h-[40px]"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        <span>Open in Gmail ({OFFICIAL_SENDER_EMAIL}) &amp; Send</span>
+                        <span>Open in Gmail &amp; Send</span>
                       </a>
                       <button
                         type="button"
@@ -1380,41 +1500,49 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             lastDispatchedRecord.attachments
                           )
                         }
-                        className="px-3 py-2 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                        className="px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                        <span>Download .EML (With Attachments)</span>
+                        <span>Download .EML</span>
                       </button>
                     </div>
                   </div>
                 )}
+
+                <div className="pt-2 border-t border-[var(--border-color)]">
+                  <FormStepHeader
+                    steps={[
+                      `Select Recipients (${finalRecipientEmails.length})`,
+                      'Compose Email & Attachments',
+                      'Preview & Dispatch',
+                    ]}
+                    currentStep={emailStep}
+                    onStepClick={(idx) => setEmailStep(idx)}
+                  />
+                </div>
               </div>
 
-              {/* Main 2-Column Email Broadcast Workspace */}
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-                {/* Left Column (5 Cols): Recipient Audience Selector */}
-                <div className="xl:col-span-5 cmms-card rounded-md p-4 space-y-4">
-                  <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
+              {/* Step 1: Audience Selection */}
+              {emailStep === 0 && (
+                <div className="cmms-card p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
                     <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                        1. Select Target Recipients (BCC)
+                      <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                        Step 1: Select Target Recipients (BCC)
                       </h4>
-                      <p className="text-[11px] text-[var(--text-secondary)]">
-                        Choose all users, filter by company/role, or pick manually
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Choose all active users, filter by company or role, or select manually.
                       </p>
                     </div>
-                    <span className="px-2.5 py-1 rounded text-xs font-mono-tech font-bold cmms-badge-info">
-                      {finalRecipientEmails.length} Selected
-                    </span>
+                    <StatusBadge tone="info">{finalRecipientEmails.length} Selected</StatusBadge>
                   </div>
 
-                  {/* Audience Mode Radio Buttons */}
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
                     {[
                       { id: 'ALL_USERS', label: 'All Users (সব ইউজার)' },
-                      { id: 'BY_COMPANY', label: 'By Company (নির্দিষ্ট কোম্পানি)' },
-                      { id: 'BY_ROLE', label: 'By Role (নির্দিষ্ট রোল)' },
-                      { id: 'MANUAL', label: 'Manual Pick (ম্যানুয়াল সিলেক্ট)' },
+                      { id: 'BY_COMPANY', label: 'By Company (কোম্পানি)' },
+                      { id: 'BY_ROLE', label: 'By Role (পদবী)' },
+                      { id: 'MANUAL', label: 'Manual Pick (ম্যানুয়াল)' },
                     ].map((mode) => (
                       <button
                         key={mode.id}
@@ -1427,10 +1555,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             );
                           }
                         }}
-                        className={`p-2.5 rounded border text-left font-semibold transition-colors ${
+                        className={`p-3 rounded-lg border text-left font-semibold min-h-[44px] transition-colors cursor-pointer ${
                           emailTargetMode === mode.id
                             ? 'cmms-badge-info border-[var(--accent-color)]'
-                            : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                            : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                         }`}
                       >
                         {mode.label}
@@ -1438,16 +1566,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     ))}
                   </div>
 
-                  {/* Conditional Company / Role Dropdown */}
                   {emailTargetMode === 'BY_COMPANY' && (
                     <div>
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                        Select Target Company Workspace
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                        Target Company Workspace
                       </label>
                       <select
                         value={emailCompanyFilter}
                         onChange={(e) => setEmailCompanyFilter(e.target.value)}
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-primary)]"
+                        className="w-full cmms-input px-3 py-2 text-xs font-mono-tech min-h-[42px]"
                       >
                         <option value="ALL">ALL REGISTERED COMPANIES</option>
                         {overview.companies.map((c) => (
@@ -1461,13 +1588,13 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   {emailTargetMode === 'BY_ROLE' && (
                     <div>
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                        Select Target User Role
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                        Target User Role
                       </label>
                       <select
                         value={emailRoleFilter}
                         onChange={(e) => setEmailRoleFilter(e.target.value)}
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                        className="w-full cmms-input px-3 py-2 text-xs min-h-[42px]"
                       >
                         {SUPER_ADMIN_ROLE_OPTIONS.map((r) => (
                           <option key={r} value={r}>
@@ -1478,7 +1605,6 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     </div>
                   )}
 
-                  {/* Exclude Suspended Checkbox */}
                   <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -1489,21 +1615,20 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <span>Exclude Suspended Accounts automatically</span>
                   </label>
 
-                  {/* Search & Recipient Directory Preview / Checkboxes */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="relative flex-1">
-                        <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2" />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="relative flex-1 min-w-[200px]">
+                        <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-3" />
                         <input
                           type="text"
                           value={recipientSearchQuery}
                           onChange={(e) => setRecipientSearchQuery(e.target.value)}
                           placeholder="Filter user email or company..."
-                          className="w-full pl-8 pr-3 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                          className="w-full cmms-input pl-8 pr-3 py-2 text-xs min-h-[40px]"
                         />
                       </div>
                       {emailTargetMode === 'MANUAL' && (
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
                             onClick={() =>
@@ -1511,22 +1636,22 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 uniqueDirectoryUsers.map((u) => u.email.trim().toLowerCase())
                               )
                             }
-                            className="px-2 py-1 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-primary)]"
+                            className="px-3 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] min-h-[38px] cursor-pointer"
                           >
-                            All
+                            Select All
                           </button>
                           <button
                             type="button"
                             onClick={() => setManualSelectedEmails([])}
-                            className="px-2 py-1 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-secondary)]"
+                            className="px-3 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-secondary)] min-h-[38px] cursor-pointer"
                           >
-                            None
+                            Clear
                           </button>
                         </div>
                       )}
                     </div>
 
-                    <div className="max-h-60 overflow-y-auto border border-[var(--border-color)] rounded divide-y divide-[var(--border-color)] bg-[var(--bg-primary)]">
+                    <div className="max-h-60 overflow-y-auto border border-[var(--border-color)] rounded-xl divide-y divide-[var(--border-color)] bg-[var(--bg-primary)]">
                       {uniqueDirectoryUsers
                         .filter((u) => {
                           const q = recipientSearchQuery.trim().toLowerCase();
@@ -1543,7 +1668,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                           return (
                             <label
                               key={`${u.email}-${u.companyCode}`}
-                              className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-[var(--bg-secondary)]/60 cursor-pointer"
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-[var(--bg-secondary)]/60 cursor-pointer"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <input
@@ -1570,26 +1695,21 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                   <div className="font-mono-tech font-semibold text-[var(--text-primary)] truncate">
                                     {u.email}
                                   </div>
-                                  <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
                                     {u.displayName} &middot; {u.companyCode || 'GLOBAL'} &middot;{' '}
                                     {u.role}
                                   </div>
                                 </div>
                               </div>
-                              {isChecked && (
-                                <span className="text-[10px] font-mono-tech text-emerald-500 shrink-0">
-                                  BCC
-                                </span>
-                              )}
+                              {isChecked && <StatusBadge tone="success">BCC</StatusBadge>}
                             </label>
                           );
                         })}
                     </div>
                   </div>
 
-                  {/* Additional Custom Emails */}
                   <div>
-                    <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                       Additional Recipient Emails (Optional, comma-separated)
                     </label>
                     <input
@@ -1597,46 +1717,55 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       value={extraRecipientEmails}
                       onChange={(e) => setExtraRecipientEmails(e.target.value)}
                       placeholder="e.g. director@company.com, manager@plant.com"
-                      className="w-full px-3 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-primary)]"
+                      className="w-full cmms-input px-3.5 py-2 text-xs font-mono-tech min-h-[42px]"
                     />
                   </div>
-                </div>
 
-                {/* Right Column (7 Cols): Email Composer, Templates & File Attachments */}
-                <div className="xl:col-span-7 cmms-card rounded-md p-5 space-y-4">
+                  <div className="pt-2 border-t border-[var(--border-color)] flex justify-end">
+                    <button
+                      type="button"
+                      disabled={finalRecipientEmails.length === 0}
+                      onClick={() => setEmailStep(1)}
+                      className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-semibold min-h-[42px] cursor-pointer"
+                    >
+                      Next: Compose Email ({finalRecipientEmails.length} Recipients) &rarr;
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Step 2: Compose Official Email */}
+              {emailStep === 1 && (
+                <div className="cmms-card p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
                     <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                        2. Compose Official Email &amp; Attach Files
+                      <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                        Step 2: Compose Official Email &amp; Attach Files
                       </h4>
-                      <p className="text-[11px] text-[var(--text-secondary)]">
-                        From:{' '}
-                        <strong className="font-mono-tech text-[var(--accent-text)]">
-                          &ldquo;{OFFICIAL_SENDER_NAME}&rdquo; &lt;{OFFICIAL_SENDER_EMAIL}&gt;
-                        </strong>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        From: <span className="font-mono-tech font-semibold">{OFFICIAL_SENDER_NAME} &lt;{OFFICIAL_SENDER_EMAIL}&gt;</span>
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setShowEmailPreview((prev) => !prev)}
-                      className="px-2.5 py-1 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      className="px-3 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 min-h-[38px] cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                      <span>{showEmailPreview ? 'Hide Preview' : 'Preview Official Email'}</span>
+                      <span>{showEmailPreview ? 'Hide Preview' : 'Inline Preview'}</span>
                     </button>
                   </div>
 
-                  {/* Quick Template Presets */}
                   <div className="space-y-1.5">
-                    <div className="text-[11px] text-[var(--text-secondary)]">
+                    <div className="text-xs font-semibold text-[var(--text-secondary)]">
                       Quick Official Templates (এক ক্লিকে টেমপ্লেট লোড করুন):
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {[
                         {
                           label: 'সিস্টেম আপডেট নোটিশ',
                           subject: 'Official System Update & New Features — MAINTEX CMMS',
-                          body: `প্রিয় প্ল্যান্ট অ্যাডমিন ও ইঞ্জিনিয়ারবৃন্দ,\n\nআপনাদের জানানো যাচ্ছে যে MAINTEX Industrial CMMS প্ল্যাটফর্মে নতুন আপডেট এবং পারফরম্যান্স অপ্টিমাইজেশন যুক্ত করা হয়েছে।\n\nপ্রধান পরিবর্তনসমূহ:\n১. রিয়েল-টাইম মেশিন সার্চ ও ফিল্টারিং\n২. প্রিন্ট-রেডি ওয়ার্ক অর্ডার, গেট পাস ও পারচেজ অর্ডার (PDF/Print)\n৩. উন্নত মাল্টি-কোম্পানি ডেটা সিকিউরিটি\n\nযেকোনো সহযোগিতায় আমাদের সাথে যোগাযোগ করুন।\n\nধন্যবাদান্তে,\n${OFFICIAL_SENDER_NAME}`,
+                          body: `প্রিয় প্ল্যান্ট অ্যাডমিন ও ইঞ্জিনিয়ারবৃন্দ,\n\nআপনাদের জানানো যাচ্ছে যে MAINTEX Industrial CMMS প্ল্যাটফর্মে নতুন আপডেট এবং পারফরম্যান্স অপ্টিমাইজেশন যুক্ত করা হয়েছে।\n\nপ্রধান পরিবর্তনসমূহ:\n১. ফোল্ডার-স্টাইল মেশিন ও অ্যাসেট হায়ারার্কি\n২. প্রিন্ট-রেডি ওয়ার্ক অর্ডার, গেট পাস ও পারচেজ অর্ডার\n৩. উন্নত মাল্টি-কোম্পানি ডেটা সিকিউরিটি\n\nযেকোনো সহযোগিতায় আমাদের সাথে যোগাযোগ করুন।\n\nধন্যবাদান্তে,\n${OFFICIAL_SENDER_NAME}`,
                         },
                         {
                           label: 'মাসিক মেইনটেন্যান্স নির্দেশনা',
@@ -1656,7 +1785,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             setEmailSubject(tpl.subject);
                             setEmailBodyText(tpl.body);
                           }}
-                          className="px-2.5 py-1 rounded bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] text-[11px] font-medium text-[var(--text-primary)] transition-colors"
+                          className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] min-h-[36px] cursor-pointer"
                         >
                           + {tpl.label}
                         </button>
@@ -1664,35 +1793,8 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Sender Read-Only Field */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                        Sender Name (প্রেরকের নাম)
-                      </label>
-                      <input
-                        type="text"
-                        readOnly
-                        value={OFFICIAL_SENDER_NAME}
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                        Official Sender Email (প্রেরকের ইমেইল)
-                      </label>
-                      <input
-                        type="text"
-                        readOnly
-                        value={OFFICIAL_SENDER_EMAIL}
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] font-mono-tech text-[var(--accent-text)]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Subject Input */}
                   <div>
-                    <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                       Email Subject (ইমেইলের বিষয়) *
                     </label>
                     <input
@@ -1701,36 +1803,33 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       value={emailSubject}
                       onChange={(e) => setEmailSubject(e.target.value)}
                       placeholder="Write official email subject line..."
-                      className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)]"
+                      className="w-full cmms-input px-3.5 py-2 text-xs font-semibold min-h-[42px]"
                     />
                   </div>
 
-                  {/* Email Body Textarea */}
                   <div>
-                    <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                      Email Message Text (ইমেইলের বিস্তারিত বার্তা — বাংলা বা ইংরেজি) *
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                      Email Message Text (ইমেইলের বিস্তারিত বার্তা) *
                     </label>
                     <textarea
-                      rows={7}
+                      rows={6}
                       required
                       value={emailBodyText}
                       onChange={(e) => setEmailBodyText(e.target.value)}
                       placeholder="Write your message to all selected users here..."
-                      className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] leading-relaxed"
+                      className="w-full cmms-input px-3.5 py-2.5 text-xs leading-relaxed"
                     />
                   </div>
 
-                  {/* File Attachment Uploader */}
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
+                      <label className="text-xs font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
                         <Paperclip className="w-3.5 h-3.5 text-[var(--accent-color)]" />
                         <span>
-                          File Attachments (PDF, Excel, Word, Images, ZIP) —{' '}
-                          {emailAttachments.length} Attached
+                          Attachments (PDF, Excel, Word, Images) — {emailAttachments.length} Attached
                         </span>
                       </label>
-                      <label className="px-3 py-1.5 rounded bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-1.5">
+                      <label className="px-3 py-2 rounded-lg bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-1.5 min-h-[38px]">
                         <Plus className="w-3.5 h-3.5 text-[var(--accent-color)]" />
                         <span>Attach Files</span>
                         <input
@@ -1747,7 +1846,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         {emailAttachments.map((att, idx) => (
                           <div
                             key={`${att.name}-${idx}`}
-                            className="px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] flex items-center justify-between gap-2 text-xs"
+                            className="px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <Paperclip className="w-3.5 h-3.5 text-[var(--accent-color)] shrink-0" />
@@ -1755,7 +1854,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 <div className="font-semibold text-[var(--text-primary)] truncate">
                                   {att.name}
                                 </div>
-                                <div className="text-[10px] font-mono-tech text-[var(--text-muted)]">
+                                <div className="text-[11px] font-mono-tech text-[var(--text-muted)] tabular-nums">
                                   {Math.max(1, Math.round(att.sizeBytes / 1024))} KB
                                 </div>
                               </div>
@@ -1765,7 +1864,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               onClick={() =>
                                 setEmailAttachments((prev) => prev.filter((_, i) => i !== idx))
                               }
-                              className="p-1 rounded hover:bg-[var(--bg-secondary)] text-red-500"
+                              className="p-1.5 rounded-lg hover:bg-[var(--bg-secondary)] text-red-500 cursor-pointer"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -1775,234 +1874,302 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     )}
                   </div>
 
-                  {/* Live HTML Email Preview Box */}
                   {showEmailPreview && (
-                    <div className="p-4 rounded-md bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3">
-                      <div className="text-[11px] font-mono-tech uppercase text-[var(--text-muted)]">
-                        Live Recipient Inbox Preview
+                    <div className="p-4 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-2">
+                      <div className="text-xs font-bold text-[var(--text-heading)]">
+                        {emailSubject || '(No Subject Yet)'}
                       </div>
-                      <div className="rounded-md overflow-hidden border border-[var(--border-color)] bg-white text-slate-900">
-                        <div className="bg-[#0070F3] text-white px-5 py-3.5">
-                          <div className="text-[10px] font-mono-tech uppercase tracking-wider opacity-90">
-                            OFFICIAL PLATFORM COMMUNICATION
-                          </div>
-                          <div className="text-base font-bold mt-0.5">{OFFICIAL_SENDER_NAME}</div>
-                          <div className="text-xs opacity-90 font-mono-tech">
-                            &lt;{OFFICIAL_SENDER_EMAIL}&gt;
-                          </div>
-                        </div>
-                        <div className="p-5 space-y-3 text-xs leading-relaxed">
-                          <div className="font-bold text-sm border-b border-slate-200 pb-2">
-                            {emailSubject || '(No Subject Yet)'}
-                          </div>
-                          <div className="whitespace-pre-wrap text-slate-700">
-                            {emailBodyText || '(Write your email body to preview here...)'}
-                          </div>
-                          {emailAttachments.length > 0 && (
-                            <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px]">
-                              <strong>Attached Files ({emailAttachments.length}):</strong>
-                              <ul className="list-disc list-inside mt-1">
-                                {emailAttachments.map((a, i) => (
-                                  <li key={i}>
-                                    {a.name} ({Math.max(1, Math.round(a.sizeBytes / 1024))} KB)
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                        </div>
-                        <div className="bg-slate-100 px-5 py-2.5 text-[11px] text-slate-600 border-t border-slate-200">
-                          Sent officially by <strong>{OFFICIAL_SENDER_NAME}</strong> &lt;
-                          {OFFICIAL_SENDER_EMAIL}&gt; &bull; BCC Privacy Protected
-                        </div>
+                      <div className="text-xs whitespace-pre-wrap text-[var(--text-secondary)]">
+                        {emailBodyText || '(Write your email body to preview here...)'}
                       </div>
                     </div>
                   )}
 
-                  {/* Submit / Dispatch Actions */}
-                  <div className="pt-3 border-t border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      Sending to{' '}
-                      <strong className="text-[var(--text-primary)]">
-                        {finalRecipientEmails.length} user(s)
-                      </strong>{' '}
-                      via BCC with{' '}
-                      <strong className="text-[var(--text-primary)]">
-                        {emailAttachments.length} file(s)
-                      </strong>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        disabled={
-                          !emailSubject.trim() ||
-                          !emailBodyText.trim() ||
-                          finalRecipientEmails.length === 0
-                        }
-                        onClick={() => setConfirmSendModalOpen(true)}
-                        className="px-4 py-2 rounded bg-[var(--accent-color)] hover:opacity-95 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-2 transition-opacity"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>
-                          Review &amp; Send Mass Email ({finalRecipientEmails.length} Users)
-                        </span>
-                      </button>
-                    </div>
+                  <div className="pt-3 border-t border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEmailStep(0)}
+                      className="px-4 py-2.5 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-primary)] min-h-[42px] cursor-pointer"
+                    >
+                      &larr; Back to Recipients
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!emailSubject.trim() || !emailBodyText.trim()}
+                      onClick={() => setEmailStep(2)}
+                      className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-semibold min-h-[42px] cursor-pointer"
+                    >
+                      Next: Preview &amp; Dispatch &rarr;
+                    </button>
                   </div>
                 </div>
-              </div>
+              )}
 
-              {/* Sent Email Broadcast History Table */}
-              <div className="cmms-card rounded-md overflow-hidden">
-                <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                      Sent Mass Email Broadcast History ({(overview.emailBroadcasts || []).length})
+              {/* Step 3: Preview & Dispatch */}
+              {emailStep === 2 && (
+                <div className="cmms-card p-5 space-y-4">
+                  <div className="border-b border-[var(--border-color)] pb-3">
+                    <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                      Step 3: Review Broadcast &amp; Dispatch
                     </h4>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      Audit log of all mass emails sent from {OFFICIAL_SENDER_NAME} &lt;
-                      {OFFICIAL_SENDER_EMAIL}&gt;
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Verify recipient count, subject line, and attachments before sending.
                     </p>
                   </div>
+
+                  <div className="rounded-xl overflow-hidden border border-[var(--border-color)] bg-white text-slate-900">
+                    <div className="bg-[#0070F3] text-white px-5 py-3.5">
+                      <div className="text-[10px] font-mono-tech uppercase tracking-wider opacity-90">
+                        OFFICIAL PLATFORM COMMUNICATION
+                      </div>
+                      <div className="text-base font-bold mt-0.5">{OFFICIAL_SENDER_NAME}</div>
+                      <div className="text-xs opacity-90 font-mono-tech">
+                        &lt;{OFFICIAL_SENDER_EMAIL}&gt;
+                      </div>
+                    </div>
+                    <div className="p-5 space-y-3 text-xs leading-relaxed">
+                      <div className="font-bold text-sm border-b border-slate-200 pb-2">
+                        {emailSubject || '(No Subject Yet)'}
+                      </div>
+                      <div className="whitespace-pre-wrap text-slate-700">
+                        {emailBodyText || '(Empty body)'}
+                      </div>
+                      {emailAttachments.length > 0 && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+                          <strong>Attached Files ({emailAttachments.length}):</strong>
+                          <ul className="list-disc list-inside mt-1">
+                            {emailAttachments.map((a, i) => (
+                              <li key={i}>
+                                {a.name} ({Math.max(1, Math.round(a.sizeBytes / 1024))} KB)
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                    <div className="bg-slate-100 px-5 py-2.5 text-[11px] text-slate-600 border-t border-slate-200">
+                      Recipients: <strong>{finalRecipientEmails.length} User(s) in BCC</strong> &middot; {targetAudienceSummaryLabel}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEmailStep(1)}
+                      className="px-4 py-2.5 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-primary)] min-h-[42px] cursor-pointer"
+                    >
+                      &larr; Edit Message
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !emailSubject.trim() ||
+                        !emailBodyText.trim() ||
+                        finalRecipientEmails.length === 0
+                      }
+                      onClick={() => setConfirmSendModalOpen(true)}
+                      className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-2 min-h-[42px] cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Confirm &amp; Send ({finalRecipientEmails.length} Users)</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Sent Broadcast History */}
+              <div className="cmms-card overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-[var(--border-color)]">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
+                    Sent Mass Email History ({(overview.emailBroadcasts || []).length})
+                  </h4>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Audit log of broadcasts sent from {OFFICIAL_SENDER_NAME} &lt;{OFFICIAL_SENDER_EMAIL}&gt;
+                  </p>
                 </div>
 
                 {(overview.emailBroadcasts || []).length === 0 ? (
-                  <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
-                    No mass email broadcasts have been sent yet. Compose your first broadcast above.
-                  </div>
+                  <EmptyState
+                    icon={<Mail className="w-6 h-6" />}
+                    title="No mass email broadcasts yet"
+                    description="Complete steps 1-3 above to compose and log your first broadcast."
+                  />
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
-                          <th className="py-2.5 px-4">Code &amp; Date</th>
-                          <th className="py-2.5 px-3">Official Sender</th>
-                          <th className="py-2.5 px-3">Subject &amp; Message</th>
-                          <th className="py-2.5 px-3">Audience &amp; BCC Count</th>
-                          <th className="py-2.5 px-3">Attachments</th>
-                          <th className="py-2.5 px-4 text-right">Dispatch Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border-color)]">
-                        {(overview.emailBroadcasts || []).map((b) => (
-                          <tr
-                            key={b.broadcastCode}
-                            className="hover:bg-[var(--bg-secondary)]/60 transition-colors"
-                          >
-                            <td className="py-2.5 px-4 font-mono-tech">
-                              <div className="font-bold text-[var(--accent-text)]">
-                                {b.broadcastCode}
-                              </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {new Date(b.sentAt).toLocaleString()}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-bold text-[var(--text-primary)]">
-                                {b.senderName}
-                              </div>
-                              <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
-                                {b.senderEmail}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 max-w-xs">
-                              <div className="font-bold text-[var(--text-primary)] truncate">
-                                {b.subject}
-                              </div>
-                              <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                                {b.bodyText}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-semibold text-[var(--text-primary)]">
-                                {b.recipientCount} Users (BCC)
-                              </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {b.targetAudienceLabel}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              {b.attachments.length === 0 ? (
-                                <span className="text-[11px] text-[var(--text-muted)]">None</span>
-                              ) : (
-                                <div className="space-y-0.5">
-                                  {b.attachments.map((att, idx) => (
-                                    <div
-                                      key={idx}
-                                      className="text-[11px] font-mono-tech text-[var(--text-primary)] truncate max-w-[160px]"
-                                    >
-                                      📎 {att.name}
-                                    </div>
-                                  ))}
-                                </div>
+                  <>
+                    {/* Mobile Cards */}
+                    <div className="md:hidden divide-y divide-[var(--border-color)]">
+                      {(overview.emailBroadcasts || []).map((b) => (
+                        <div key={b.broadcastCode} className="p-4 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono-tech font-bold text-[var(--accent-text)]">
+                              {b.broadcastCode}
+                            </span>
+                            <StatusBadge tone="info">{b.recipientCount} BCC</StatusBadge>
+                          </div>
+                          <div className="font-bold text-[var(--text-heading)]">{b.subject}</div>
+                          <p className="text-[var(--text-secondary)] line-clamp-2">{b.bodyText}</p>
+                          <div className="text-[11px] text-[var(--text-muted)] font-mono-tech">
+                            {new Date(b.sentAt).toLocaleString()}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <a
+                              href={buildGmailComposeUrl(
+                                b.recipientEmails,
+                                b.subject,
+                                b.bodyText,
+                                b.attachments.map((a) => a.name)
                               )}
-                            </td>
-                            <td className="py-2.5 px-4 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                <a
-                                  href={buildGmailComposeUrl(
-                                    b.recipientEmails,
-                                    b.subject,
-                                    b.bodyText,
-                                    b.attachments.map((a) => a.name)
-                                  )}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
-                                >
-                                  Send via Gmail
-                                </a>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDownloadEmlFile(b)}
-                                  className="px-2.5 py-1 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-primary)]"
-                                >
-                                  .EML
-                                </button>
-                              </div>
-                            </td>
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold min-h-[36px] inline-flex items-center"
+                            >
+                              Send via Gmail
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadEmlFile(b)}
+                              className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] min-h-[36px] cursor-pointer"
+                            >
+                              Download .EML
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Table */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                            <th className="py-2.5 px-4">Code &amp; Date</th>
+                            <th className="py-2.5 px-3">Subject &amp; Message</th>
+                            <th className="py-2.5 px-3">Audience &amp; BCC</th>
+                            <th className="py-2.5 px-3">Attachments</th>
+                            <th className="py-2.5 px-4 text-right">Dispatch</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-color)]">
+                          {(overview.emailBroadcasts || []).map((b) => (
+                            <tr
+                              key={b.broadcastCode}
+                              className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
+                            >
+                              <td className="py-2.5 px-4 font-mono-tech">
+                                <div className="font-bold text-[var(--accent-text)]">
+                                  {b.broadcastCode}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                  {new Date(b.sentAt).toLocaleString()}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 max-w-xs">
+                                <div className="font-bold text-[var(--text-primary)] truncate">
+                                  {b.subject}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                                  {b.bodyText}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-semibold text-[var(--text-primary)] tabular-nums">
+                                  {b.recipientCount} Users (BCC)
+                                </div>
+                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                  {b.targetAudienceLabel}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                {b.attachments.length === 0 ? (
+                                  <span className="text-[11px] text-[var(--text-muted)]">None</span>
+                                ) : (
+                                  <div className="space-y-0.5">
+                                    {b.attachments.map((att, idx) => (
+                                      <div
+                                        key={idx}
+                                        className="text-[11px] font-mono-tech text-[var(--text-primary)] truncate max-w-[160px]"
+                                      >
+                                        {att.name}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <a
+                                    href={buildGmailComposeUrl(
+                                      b.recipientEmails,
+                                      b.subject,
+                                      b.bodyText,
+                                      b.attachments.map((a) => a.name)
+                                    )}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                  >
+                                    Send via Gmail
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadEmlFile(b)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    .EML
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
               </div>
             </div>
           )}
 
           {/* =================================================================
-              TAB 2: ALL USER EMAIL LIST
+              TAB 3: ALL USER DIRECTORY
               ================================================================= */}
           {activeTab === 'users' && (
-            <div className="cmms-card rounded-md overflow-hidden">
-              <div className="p-4 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3">
+            <div className="cmms-card overflow-hidden">
+              <div className="p-4 border-b border-[var(--border-color)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                    All Registered User Email Directory ({filteredUsers.length})
+                  <h3 className="text-sm font-bold text-[var(--text-heading)]">
+                    Registered User Directory ({filteredUsers.length})
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    View user emails across all companies, inspect last login timestamps, edit
-                    roles, or suspend/reactivate accounts.
+                    Manage roles, inspect last login timestamps, or suspend/activate accounts.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2.5" />
+                  <div className="relative flex-1 sm:flex-initial">
+                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-3" />
                     <input
                       type="text"
                       value={userSearch}
                       onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="Search email, name or company..."
-                      className="pl-8 pr-3 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] w-56"
+                      placeholder="Search email or company..."
+                      className="cmms-input pl-8 pr-8 py-2 text-xs w-full sm:w-52 min-h-[40px]"
                     />
+                    {userSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setUserSearch('')}
+                        className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                   <select
                     value={userRoleFilter}
                     onChange={(e) => setUserRoleFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                    className="cmms-input px-3 py-2 text-xs min-h-[40px]"
                   >
                     <option value="ALL">All Roles</option>
                     {SUPER_ADMIN_ROLE_OPTIONS.map((r) => (
@@ -2014,7 +2181,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <select
                     value={userStatusFilter}
                     onChange={(e) => setUserStatusFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                    className="cmms-input px-3 py-2 text-xs min-h-[40px]"
                   >
                     <option value="ALL">All Status</option>
                     <option value="Active">Active</option>
@@ -2023,392 +2190,459 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
-                      <th className="py-2.5 px-4">User Email &amp; Name</th>
-                      <th className="py-2.5 px-3">Company Workspace</th>
-                      <th className="py-2.5 px-3">Assigned Role &amp; Shift</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3">Registered</th>
-                      <th className="py-2.5 px-3">Last Login</th>
-                      <th className="py-2.5 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-color)] text-xs">
-                    {filteredUsers.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={7}
-                          className="py-8 text-center text-xs text-[var(--text-secondary)]"
-                        >
-                          No users match the current search filter.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredUsers.map((u) => {
-                        const isSuspended =
-                          u.status === 'Suspended' || u.rlsPolicyLevel === 'SUSPENDED_ACCOUNT';
-                        return (
-                          <tr
-                            key={`${u.id}-${u.email}-${u.companyCode}`}
-                            className="hover:bg-[var(--bg-secondary)]/60 transition-colors"
-                          >
-                            <td className="py-2.5 px-4">
-                              <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
+              {filteredUsers.length === 0 ? (
+                <EmptyState
+                  icon={<Users className="w-6 h-6" />}
+                  title="No matching users found"
+                  description="Try clearing the search query or changing the role/status filters."
+                />
+              ) : (
+                <>
+                  {/* Mobile User Cards */}
+                  <div className="md:hidden divide-y divide-[var(--border-color)]">
+                    {filteredUsers.map((u) => {
+                      const isSuspended =
+                        u.status === 'Suspended' || u.rlsPolicyLevel === 'SUSPENDED_ACCOUNT';
+                      return (
+                        <div key={`${u.id}-${u.email}-${u.companyCode}`} className="p-4 space-y-2.5 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-mono-tech font-bold text-[var(--text-heading)] truncate">
                                 {u.email}
                               </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {u.displayName}
+                              <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                                {u.displayName} &middot; {u.companyCode}
                               </div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-semibold text-[var(--text-primary)]">
-                                {u.companyName || u.companyCode}
-                              </div>
-                              <div className="text-[11px] font-mono-tech text-[var(--accent-text)]">
-                                {u.companyCode}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-semibold text-[var(--text-primary)]">
-                                {u.role}
-                              </div>
-                              <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
-                                {u.shift}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <span
-                                className={`inline-flex items-center gap-1 text-[11px] font-mono-tech font-semibold ${
-                                  isSuspended
-                                    ? 'text-red-600 dark:text-red-400'
-                                    : 'text-emerald-600 dark:text-emerald-400'
-                                }`}
-                              >
-                                {isSuspended ? 'Suspended' : 'Active'}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 font-mono-tech text-[11px] text-[var(--text-secondary)]">
-                              {u.createdAt
-                                ? new Date(u.createdAt).toLocaleDateString()
-                                : new Date(u.lastSyncedAt).toLocaleDateString()}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono-tech text-[11px] text-[var(--text-secondary)]">
-                              {new Date(u.lastSyncedAt).toLocaleString()}
-                            </td>
-                            <td className="py-2.5 px-4 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingUser(u);
-                                    setEditUserRole(u.role);
-                                    setEditUserShift(u.shift || PLANT_SHIFTS[0]);
-                                    setEditUserStatus(isSuspended ? 'Suspended' : 'Active');
-                                  }}
-                                  className="px-2.5 py-1 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-color)] text-[11px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                  <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleQuickToggleUserSuspend(u)}
-                                  className={`px-2.5 py-1 rounded border text-[11px] font-semibold inline-flex items-center gap-1 ${
-                                    isSuspended
-                                      ? 'cmms-badge-success'
-                                      : 'cmms-badge-critical'
-                                  }`}
-                                >
-                                  {isSuspended ? (
-                                    <>
-                                      <UserCheck className="w-3 h-3" />
-                                      <span>Activate</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <UserX className="w-3 h-3" />
-                                      <span>Suspend</span>
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                            </div>
+                            <StatusBadge tone={isSuspended ? 'critical' : 'success'}>
+                              {isSuspended ? 'Suspended' : 'Active'}
+                            </StatusBadge>
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            Role: <strong className="text-[var(--text-primary)]">{u.role}</strong> &middot;{' '}
+                            <span className="font-mono-tech">{u.shift}</span>
+                          </div>
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUser(u);
+                                setEditUserRole(u.role);
+                                setEditUserShift(u.shift || PLANT_SHIFTS[0]);
+                                setEditUserStatus(isSuspended ? 'Suspended' : 'Active');
+                              }}
+                              className="flex-1 py-2 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Edit Role</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickToggleUserSuspend(u)}
+                              className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer ${
+                                isSuspended ? 'cmms-badge-success' : 'cmms-badge-critical'
+                              }`}
+                            >
+                              {isSuspended ? <UserCheck className="w-3.5 h-3.5" /> : <UserX className="w-3.5 h-3.5" />}
+                              <span>{isSuspended ? 'Activate' : 'Suspend'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                          <th className="py-2.5 px-4">User Email &amp; Name</th>
+                          <th className="py-2.5 px-3">Company Workspace</th>
+                          <th className="py-2.5 px-3">Role &amp; Shift</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 px-3">Last Login</th>
+                          <th className="py-2.5 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-color)] text-xs">
+                        {filteredUsers.map((u) => {
+                          const isSuspended =
+                            u.status === 'Suspended' || u.rlsPolicyLevel === 'SUSPENDED_ACCOUNT';
+                          return (
+                            <tr
+                              key={`${u.id}-${u.email}-${u.companyCode}`}
+                              className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
+                            >
+                              <td className="py-2.5 px-4">
+                                <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
+                                  {u.email}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                  {u.displayName}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-semibold text-[var(--text-primary)]">
+                                  {u.companyName || u.companyCode}
+                                </div>
+                                <div className="text-[11px] font-mono-tech text-[var(--accent-text)]">
+                                  {u.companyCode}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-semibold text-[var(--text-primary)]">{u.role}</div>
+                                <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                                  {u.shift}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <StatusBadge tone={isSuspended ? 'critical' : 'success'}>
+                                  {isSuspended ? 'Suspended' : 'Active'}
+                                </StatusBadge>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono-tech text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                {new Date(u.lastSyncedAt).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingUser(u);
+                                      setEditUserRole(u.role);
+                                      setEditUserShift(u.shift || PLANT_SHIFTS[0]);
+                                      setEditUserStatus(isSuspended ? 'Suspended' : 'Active');
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-color)] text-[11px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickToggleUserSuspend(u)}
+                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                      isSuspended ? 'cmms-badge-success' : 'cmms-badge-critical'
+                                    }`}
+                                  >
+                                    {isSuspended ? (
+                                      <>
+                                        <UserCheck className="w-3 h-3" />
+                                        <span>Activate</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <UserX className="w-3 h-3" />
+                                        <span>Suspend</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
           {/* =================================================================
-              TAB 3: ALL COMPANY LIST (FULL INFO & WORKSPACE BYPASS)
+              TAB 4: ALL COMPANY LIST (FULL INFO & WORKSPACE BYPASS)
               ================================================================= */}
           {activeTab === 'companies' && (
             <div className="space-y-4">
-              <div className="cmms-card rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="cmms-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                  <h3 className="text-sm font-bold text-[var(--text-heading)]">
                     All Registered Companies ({filteredCompanies.length})
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Inspect plant locations, live asset &amp; breakdown metrics, or execute
-                    &ldquo;Bypass / Inspect Workspace&rdquo; for full administrative access.
+                    Inspect plant data, restore JSON backups, or bypass directly into any workspace.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shadow">
+                  <label className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>📥 Restore Backup (.JSON)</span>
+                    <span>Restore Backup (.JSON)</span>
                     <input
                       type="file"
                       accept=".json"
                       className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const text = await file.text();
-                          const json = JSON.parse(text);
-                          const result = restoreLocalPlantStateFromBackup(json);
-                          await authedFetch('/api/super-admin/restore-backup', {
-                            method: 'POST',
-                            body: JSON.stringify(json),
-                          }).catch(() => null);
-
-                          if (result.success) {
-                            setStatusBanner({
-                              type: 'success',
-                              text: `✅ ব্যাকআপ থেকে ডাটা সফলভাবে রিস্টোর করা হয়েছে! (${result.restoredCompanies.length || 1} কোম্পানি, ${result.userCount} ইউজার, ${result.machineCount} মেশিন)`,
-                            });
-                            await fetchOverview();
-                            await onRefreshGlobalState();
-                          } else {
-                            setStatusBanner({
-                              type: 'warning',
-                              text: `রিস্টোর করতে ব্যর্থ: ${result.message}`,
-                            });
-                          }
-                        } catch (err: any) {
-                          setStatusBanner({
-                            type: 'warning',
-                            text: `ফাইল রিড করতে ব্যর্থ: ${err?.message || 'Invalid JSON file'}`,
-                          });
-                        }
-                        e.target.value = '';
-                      }}
+                      onChange={handleRestoreJsonFile}
                     />
                   </label>
 
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2.5" />
+                  <div className="relative flex-1 sm:flex-initial">
+                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-3" />
                     <input
                       type="text"
                       value={companySearch}
                       onChange={(e) => setCompanySearch(e.target.value)}
                       placeholder="Filter company, code, location..."
-                      className="pl-8 pr-3 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] w-64"
+                      className="cmms-input pl-8 pr-8 py-2 text-xs w-full sm:w-56 min-h-[40px]"
                     />
+                    {companySearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCompanySearch('')}
+                        className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        aria-label="Clear filter"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredCompanies.map((comp) => {
-                  const isCurrent = comp.companyCode === activeCompanyCode;
-                  const sub = overview.subscriptions.find(
-                    (s) => s.companyCode === comp.companyCode
-                  );
-                  return (
-                    <div
-                      key={comp.companyCode}
-                      className={`cmms-card rounded-md p-5 flex flex-col justify-between space-y-4 ${
-                        isCurrent ? 'ring-2 ring-[var(--accent-color)]' : ''
-                      }`}
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h4 className="text-sm font-bold text-[var(--text-primary)]">
-                              {comp.companyName}
-                            </h4>
-                            <div className="text-xs font-mono-tech text-[var(--accent-text)] font-semibold">
-                              Code: {comp.companyCode} &middot; Plan: {sub?.plan || 'Enterprise'}
+              {filteredCompanies.length === 0 ? (
+                <EmptyState
+                  icon={<Building2 className="w-6 h-6" />}
+                  title="No matching companies"
+                  description="Clear the search filter or create a new company workspace."
+                  actionLabel="New Company"
+                  onAction={onOpenCreateCompanyModal}
+                />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredCompanies.map((comp) => {
+                    const isCurrent = comp.companyCode === activeCompanyCode;
+                    const sub = overview.subscriptions.find(
+                      (s) => s.companyCode === comp.companyCode
+                    );
+                    return (
+                      <div
+                        key={comp.companyCode}
+                        className={`cmms-card p-5 flex flex-col justify-between space-y-4 ${
+                          isCurrent ? 'ring-2 ring-[var(--accent-color)]' : ''
+                        }`}
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h4 className="text-sm font-bold text-[var(--text-heading)] truncate">
+                                {comp.companyName}
+                              </h4>
+                              <div className="text-xs font-mono-tech text-[var(--accent-text)] font-semibold mt-0.5">
+                                {comp.companyCode} &middot; {sub?.plan || 'Enterprise'}
+                              </div>
+                            </div>
+                            <StatusBadge tone={isCurrent ? 'success' : 'neutral'}>
+                              {isCurrent ? 'ACTIVE' : sub?.status || 'Active'}
+                            </StatusBadge>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                            <MapPin className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                            <span className="truncate">
+                              {comp.plantLocation || 'Industrial Zone, Bangladesh'}
+                            </span>
+                          </div>
+
+                          <div className="text-xs text-[var(--text-secondary)] font-mono-tech truncate">
+                            Admins:{' '}
+                            {comp.plantAdmins.length > 0
+                              ? comp.plantAdmins.join(', ')
+                              : superAdminEmail}
+                          </div>
+
+                          <div className="pt-2.5 border-t border-[var(--border-color)] grid grid-cols-5 gap-2 text-center font-mono-tech tabular-nums">
+                            <div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                                {comp.userCount}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-secondary)]">Users</div>
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                                {comp.departmentCount}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-secondary)]">Depts</div>
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                                {comp.machineCount}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-secondary)]">Machines</div>
+                            </div>
+                            <div>
+                              <div
+                                className={`text-sm font-bold ${
+                                  comp.openBreakdowns > 0
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {comp.openBreakdowns}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-secondary)]">Faults</div>
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                                {comp.sparePartCount}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-secondary)]">Spares</div>
                             </div>
                           </div>
-                          <span className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
-                            {isCurrent ? 'ACTIVE WORKSPACE' : sub?.status || 'Active'}
-                          </span>
                         </div>
 
-                        <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                          <MapPin className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                          <span>{comp.plantLocation || 'Industrial Zone, Bangladesh'}</span>
-                        </div>
-
-                        <div className="text-xs text-[var(--text-secondary)] font-mono-tech truncate">
-                          Plant Admins:{' '}
-                          {comp.plantAdmins.length > 0
-                            ? comp.plantAdmins.join(', ')
-                            : superAdminEmail}
-                        </div>
-
-                        {/* Usage Telemetry Bar */}
-                        <div className="pt-2 border-t border-[var(--border-color)] grid grid-cols-5 gap-2 text-center font-mono-tech">
-                          <div>
-                            <div className="text-sm font-bold text-[var(--text-primary)]">
-                              {comp.userCount}
-                            </div>
-                            <div className="text-[10px] text-[var(--text-secondary)]">Users</div>
-                          </div>
-                          <div>
-                            <div className="text-sm font-bold text-[var(--text-primary)]">
-                              {comp.departmentCount}
-                            </div>
-                            <div className="text-[10px] text-[var(--text-secondary)]">Depts</div>
-                          </div>
-                          <div>
-                            <div className="text-sm font-bold text-[var(--text-primary)]">
-                              {comp.machineCount}
-                            </div>
-                            <div className="text-[10px] text-[var(--text-secondary)]">Machines</div>
-                          </div>
-                          <div>
-                            <div
-                              className={`text-sm font-bold ${
-                                comp.openBreakdowns > 0
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                              }`}
+                        <div className="pt-3 border-t border-[var(--border-color)] space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleInspectWorkspace(comp)}
+                              className="flex-1 py-2 px-3 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer"
                             >
-                              {comp.openBreakdowns}
-                            </div>
-                            <div className="text-[10px] text-[var(--text-secondary)]">Faults</div>
+                              <Eye className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                              <span>Inspect</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectCompanyWorkspace(comp.companyCode, comp.companyName)
+                              }
+                              className="flex-1 py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer"
+                            >
+                              <Unlock className="w-3.5 h-3.5" />
+                              <span>Enter Workspace</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenScreenshotCard(comp.companyCode, comp.companyName)
+                              }
+                              title="Company Screenshot Card"
+                              className="p-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
+                            >
+                              <Camera className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteCode(
+                                  confirmDeleteCode === comp.companyCode ? null : comp.companyCode
+                                )
+                              }
+                              title="Delete Company Workspace"
+                              className="p-2 rounded-lg cmms-badge-critical min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
-                          <div>
-                            <div className="text-sm font-bold text-[var(--text-primary)]">
-                              {comp.sparePartCount}
+
+                          {confirmDeleteCode === comp.companyCode && (
+                            <div className="p-3 rounded-lg cmms-badge-critical space-y-2 text-xs">
+                              <div className="font-bold">
+                                Confirm permanent deletion of &ldquo;{comp.companyName}&rdquo; (
+                                {comp.companyCode})?
+                              </div>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteCode(null)}
+                                  className="px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingCode === comp.companyCode}
+                                  onClick={async () => {
+                                    setDeletingCode(comp.companyCode);
+                                    try {
+                                      await onDeleteCompanyProfile(
+                                        comp.companyCode,
+                                        comp.companyName
+                                      );
+                                      setConfirmDeleteCode(null);
+                                      await fetchOverview();
+                                    } finally {
+                                      setDeletingCode(null);
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold cursor-pointer"
+                                >
+                                  {deletingCode === comp.companyCode
+                                    ? 'Deleting...'
+                                    : 'Confirm Delete'}
+                                </button>
+                              </div>
                             </div>
-                            <div className="text-[10px] text-[var(--text-secondary)]">Spares</div>
-                          </div>
+                          )}
                         </div>
                       </div>
-
-                      <div className="pt-3 border-t border-[var(--border-color)] space-y-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleInspectWorkspace(comp)}
-                            className="flex-1 py-2 px-3 rounded bg-[var(--bg-secondary)] hover:opacity-90 border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] flex items-center justify-center gap-1.5 whitespace-nowrap"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                            <span>Inspect Data</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSelectCompanyWorkspace(comp.companyCode, comp.companyName)
-                            }
-                            className="flex-1 py-2 px-3 rounded bg-[var(--accent-color)] hover:opacity-95 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                          >
-                            <Unlock className="w-3.5 h-3.5" />
-                            <span>Bypass Workspace &rarr;</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenScreenshotCard(comp.companyCode, comp.companyName)
-                            }
-                            title="Company Screenshot Card"
-                            className="p-2 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                          >
-                            <Camera className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmDeleteCode(
-                                confirmDeleteCode === comp.companyCode ? null : comp.companyCode
-                              )
-                            }
-                            title="Delete Company Workspace"
-                            className="p-2 rounded cmms-badge-critical"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        {confirmDeleteCode === comp.companyCode && (
-                          <div className="p-3 rounded cmms-badge-critical space-y-2 text-xs">
-                            <div className="font-bold">
-                              Confirm permanent deletion of &ldquo;{comp.companyName}&rdquo; (
-                              {comp.companyCode})?
-                            </div>
-                            <div className="flex items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteCode(null)}
-                                className="px-2.5 py-1 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)]"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingCode === comp.companyCode}
-                                onClick={async () => {
-                                  setDeletingCode(comp.companyCode);
-                                  try {
-                                    await onDeleteCompanyProfile(
-                                      comp.companyCode,
-                                      comp.companyName
-                                    );
-                                    setConfirmDeleteCode(null);
-                                    await fetchOverview();
-                                  } finally {
-                                    setDeletingCode(null);
-                                  }
-                                }}
-                                className="px-3 py-1 rounded bg-red-600 text-white font-bold"
-                              >
-                                {deletingCode === comp.companyCode
-                                  ? 'Deleting...'
-                                  : 'Confirm Delete'}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
           {/* =================================================================
-              TAB 4: SUBSCRIPTION & USAGE CONTROL
+              TAB 5: SUBSCRIPTION & USAGE CONTROL
               ================================================================= */}
           {activeTab === 'subscriptions' && (
             <div className="space-y-4">
-              <div className="cmms-card rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                    Subscription Plans, Expiration &amp; Resource Quota Control
-                  </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Assign Free, Pro, or Enterprise tiers and enforce maximum machines, users, and
-                    store inventory limits per company.
-                  </p>
-                </div>
+              <div className="cmms-card p-4">
+                <h3 className="text-sm font-bold text-[var(--text-heading)]">
+                  Subscription Plans, Expiration &amp; Resource Quota Control
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Assign Free, Pro, or Enterprise tiers and enforce maximum machines, users, and store item limits.
+                </p>
               </div>
 
-              <div className="cmms-card rounded-md overflow-hidden">
-                <div className="overflow-x-auto">
+              <div className="cmms-card overflow-hidden">
+                {/* Mobile Cards */}
+                <div className="md:hidden divide-y divide-[var(--border-color)]">
+                  {overview.subscriptions.map((sub) => {
+                    const comp = overview.companies.find(
+                      (c) => c.companyCode === sub.companyCode
+                    );
+                    const usedMachines = comp?.machineCount || 0;
+                    const usedUsers = comp?.userCount || 1;
+                    const usedStore = comp?.sparePartCount || 0;
+
+                    return (
+                      <div key={sub.companyCode} className="p-4 space-y-2.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-[var(--text-heading)]">
+                              {sub.companyName}
+                            </div>
+                            <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                              {sub.companyCode} &middot; Exp: {sub.expiresAt}
+                            </div>
+                          </div>
+                          <StatusBadge tone={sub.status === 'Active' ? 'success' : 'warning'}>
+                            {sub.plan} &middot; {sub.status}
+                          </StatusBadge>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 font-mono-tech text-[11px] tabular-nums">
+                          <div>Machines: {usedMachines}/{sub.maxMachines}</div>
+                          <div>Users: {usedUsers}/{sub.maxUsers}</div>
+                          <div>Spares: {usedStore}/{sub.maxStoreItems}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSub({ ...sub })}
+                          className="w-full py-2 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                          <span>Configure Plan &amp; Quotas</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
@@ -2417,7 +2651,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         <th className="py-2.5 px-3">Status &amp; Expiry</th>
                         <th className="py-2.5 px-3">Machines Usage</th>
                         <th className="py-2.5 px-3">Users Usage</th>
-                        <th className="py-2.5 px-3">Store Items Limit</th>
+                        <th className="py-2.5 px-3">Store Items</th>
                         <th className="py-2.5 px-4 text-right">Manage Quota</th>
                       </tr>
                     </thead>
@@ -2433,7 +2667,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         return (
                           <tr
                             key={sub.companyCode}
-                            className="hover:bg-[var(--bg-secondary)]/60 transition-colors"
+                            className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
                           >
                             <td className="py-3 px-4">
                               <div className="font-bold text-[var(--text-primary)]">
@@ -2444,25 +2678,17 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               </div>
                             </td>
                             <td className="py-3 px-3">
-                              <span className="font-mono-tech font-bold text-[var(--accent-text)]">
-                                {sub.plan}
-                              </span>
+                              <StatusBadge tone="info">{sub.plan}</StatusBadge>
                             </td>
-                            <td className="py-3 px-3 font-mono-tech">
-                              <div
-                                className={`font-semibold ${
-                                  sub.status === 'Active'
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-amber-600 dark:text-amber-400'
-                                }`}
-                              >
+                            <td className="py-3 px-3 font-mono-tech tabular-nums">
+                              <StatusBadge tone={sub.status === 'Active' ? 'success' : 'warning'}>
                                 {sub.status}
-                              </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
+                              </StatusBadge>
+                              <div className="text-[11px] text-[var(--text-secondary)] mt-1">
                                 Exp: {sub.expiresAt}
                               </div>
                             </td>
-                            <td className="py-3 px-3 font-mono-tech">
+                            <td className="py-3 px-3 font-mono-tech tabular-nums">
                               <div>
                                 {usedMachines} / {sub.maxMachines}
                               </div>
@@ -2478,7 +2704,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 />
                               </div>
                             </td>
-                            <td className="py-3 px-3 font-mono-tech">
+                            <td className="py-3 px-3 font-mono-tech tabular-nums">
                               <div>
                                 {usedUsers} / {sub.maxUsers}
                               </div>
@@ -2494,7 +2720,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 />
                               </div>
                             </td>
-                            <td className="py-3 px-3 font-mono-tech">
+                            <td className="py-3 px-3 font-mono-tech tabular-nums">
                               <div>
                                 {usedStore} / {sub.maxStoreItems}
                               </div>
@@ -2514,10 +2740,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setEditingSub({ ...sub })}
-                                className="px-3 py-1.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                                className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                                <span>Configure Plan</span>
+                                <span>Configure</span>
                               </button>
                             </td>
                           </tr>
@@ -2531,14 +2757,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           )}
 
           {/* =================================================================
-              TAB 5: SYSTEM HEALTH & DATABASE
+              TAB 6: SYSTEM HEALTH & DATABASE
               ================================================================= */}
           {activeTab === 'health' && (
             <div className="space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="cmms-card rounded-md p-4 space-y-1">
+                <div className="cmms-card p-4 space-y-1">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>PostgreSQL Connection</span>
+                    <span>Firestore Connection</span>
                     <Server className="w-4 h-4 text-emerald-500" />
                   </div>
                   <div className="text-lg font-bold font-mono-tech text-emerald-600 dark:text-emerald-400">
@@ -2549,43 +2775,41 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 space-y-1">
+                <div className="cmms-card p-4 space-y-1">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>Total Database Records</span>
+                    <span>Total Firestore Records</span>
                     <Database className="w-4 h-4 text-[var(--accent-color)]" />
                   </div>
-                  <div className="text-lg font-bold font-mono-tech text-[var(--text-primary)]">
-                    {overview.systemHealth.totalRecordsCount} Rows
+                  <div className="text-lg font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    {overview.systemHealth.totalRecordsCount} Records
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)]">
-                    Across 21 Drizzle ORM Relational Tables
+                    Across Firestore Collections
                   </div>
                 </div>
 
-                <div className="cmms-card rounded-md p-4 space-y-1">
+                <div className="cmms-card p-4 space-y-1">
                   <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>Server Uptime &amp; Last Backup</span>
+                    <span>Server Uptime &amp; Snapshot</span>
                     <Clock className="w-4 h-4 text-amber-500" />
                   </div>
-                  <div className="text-lg font-bold font-mono-tech text-[var(--text-primary)]">
+                  <div className="text-lg font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                     {formatUptime(overview.systemHealth.serverUptimeSeconds + liveUptimeOffset)}
                   </div>
-                  <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                  <div className="text-[11px] font-mono-tech text-[var(--text-secondary)] tabular-nums">
                     Last Snapshot: {new Date(overview.systemHealth.lastBackupAt).toLocaleTimeString()}
                   </div>
                 </div>
               </div>
 
-              {/* Manual Company Data Backup Trigger Box */}
-              <div className="cmms-card rounded-md p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="cmms-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="space-y-1 max-w-xl">
-                  <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
                     <HardDriveDownload className="w-4 h-4 text-[var(--accent-color)]" />
-                    <span>Manual Company Data Backup &amp; Snapshot Generator</span>
+                    <span>Manual Backup &amp; Snapshot Recovery</span>
                   </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Export a complete JSON database snapshot of all 21 CMMS tables for either a
-                    specific company workspace or the entire MAINTEX multi-company cluster.
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    Export a complete JSON snapshot of all CMMS records for a single company or the entire cluster, or restore from an existing snapshot file.
                   </p>
                 </div>
 
@@ -2593,9 +2817,9 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <select
                     value={backupTargetCompany}
                     onChange={(e) => setBackupTargetCompany(e.target.value)}
-                    className="px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-primary)]"
+                    className="cmms-input px-3 py-2 text-xs font-mono-tech min-h-[40px]"
                   >
-                    <option value="ALL">ALL COMPANIES (Full Cluster Backup)</option>
+                    <option value="ALL">ALL COMPANIES (Full Cluster)</option>
                     {overview.companies.map((c) => (
                       <option key={c.companyCode} value={c.companyCode}>
                         {c.companyName} ({c.companyCode})
@@ -2606,79 +2830,44 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     type="button"
                     onClick={() => handleTriggerManualBackup(backupTargetCompany)}
                     disabled={runningBackup}
-                    className="px-4 py-2 rounded bg-[var(--accent-color)] hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                    className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>
-                      {runningBackup ? 'Generating Backup...' : 'Trigger Manual Backup (.JSON)'}
-                    </span>
+                    <span>{runningBackup ? 'Generating...' : 'Download Backup (.JSON)'}</span>
                   </button>
 
-                  <label className="px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shadow">
+                  <label className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>📥 Import &amp; Restore Backup (.JSON)</span>
+                    <span>Restore (.JSON)</span>
                     <input
                       type="file"
                       accept=".json"
                       className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const text = await file.text();
-                          const json = JSON.parse(text);
-                          const result = restoreLocalPlantStateFromBackup(json);
-                          await authedFetch('/api/super-admin/restore-backup', {
-                            method: 'POST',
-                            body: JSON.stringify(json),
-                          }).catch(() => null);
-
-                          if (result.success) {
-                            setStatusBanner({
-                              type: 'success',
-                              text: `✅ ব্যাকআপ ফাইল থেকে ডাটা সফলভাবে রিস্টোর করা হয়েছে! (${result.restoredCompanies.length || 1} কোম্পানি, ${result.userCount} ইউজার, ${result.machineCount} মেশিন)`,
-                            });
-                            await fetchOverview();
-                            await onRefreshGlobalState();
-                          } else {
-                            setStatusBanner({
-                              type: 'warning',
-                              text: `রিস্টোর করতে ব্যর্থ: ${result.message}`,
-                            });
-                          }
-                        } catch (err: any) {
-                          setStatusBanner({
-                            type: 'warning',
-                            text: `ফাইল রিড করতে ব্যর্থ: ${err?.message || 'Invalid JSON file'}`,
-                          });
-                        }
-                        e.target.value = '';
-                      }}
+                      onChange={handleRestoreJsonFile}
                     />
                   </label>
                 </div>
               </div>
 
-              {/* Per-Table Record Breakdown Grid */}
-              <div className="cmms-card rounded-md overflow-hidden">
+              <div className="cmms-card overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                    PostgreSQL / Drizzle ORM Table Record Breakdown (21 Tables)
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
+                    Firestore Collection Breakdown
                   </h3>
-                  <span className="text-xs font-mono-tech text-[var(--text-secondary)]">
-                    Total: {overview.systemHealth.totalRecordsCount} Records
+                  <span className="text-xs font-mono-tech text-[var(--text-secondary)] tabular-nums">
+                    Total: {overview.systemHealth.totalRecordsCount}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-px bg-[var(--border-color)]">
                   {overview.systemHealth.tableBreakdown.map((tbl) => (
                     <div
                       key={tbl.tableName}
-                      className="bg-[var(--bg-surface)] p-3.5 flex items-center justify-between"
+                      className="bg-[var(--bg-surface)] p-3.5 flex items-center justify-between gap-2"
                     >
                       <span className="text-xs font-mono-tech text-[var(--text-secondary)] truncate">
                         {tbl.tableName}
                       </span>
-                      <span className="text-sm font-bold font-mono-tech text-[var(--text-primary)]">
+                      <span className="text-sm font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
                         {tbl.count}
                       </span>
                     </div>
@@ -2689,36 +2878,45 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           )}
 
           {/* =================================================================
-              TAB 6: GLOBAL AUDIT TRAIL & LOGS
+              TAB 7: GLOBAL AUDIT TRAIL & LOGS
               ================================================================= */}
           {activeTab === 'audit' && (
-            <div className="cmms-card rounded-md overflow-hidden">
-              <div className="p-4 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3">
+            <div className="cmms-card overflow-hidden">
+              <div className="p-4 border-b border-[var(--border-color)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                  <h3 className="text-sm font-bold text-[var(--text-heading)]">
                     Global Real-Time Audit Trail ({filteredLogs.length})
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Cross-company immutable log of data creations, edits, deletions, role changes,
-                    and backups.
+                    Cross-company immutable log of data creations, edits, deletions, and backups.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2.5" />
+                  <div className="relative flex-1 sm:flex-initial">
+                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-3" />
                     <input
                       type="text"
                       value={auditSearch}
                       onChange={(e) => setAuditSearch(e.target.value)}
                       placeholder="Search actor, action, entity..."
-                      className="pl-8 pr-3 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] w-52"
+                      className="cmms-input pl-8 pr-8 py-2 text-xs w-full sm:w-52 min-h-[40px]"
                     />
+                    {auditSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setAuditSearch('')}
+                        className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                   <select
                     value={auditCompanyFilter}
                     onChange={(e) => setAuditCompanyFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-primary)]"
+                    className="cmms-input px-3 py-2 text-xs font-mono-tech min-h-[40px]"
                   >
                     <option value="ALL">All Companies</option>
                     {overview.companies.map((c) => (
@@ -2730,7 +2928,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <select
                     value={auditModuleFilter}
                     onChange={(e) => setAuditModuleFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                    className="cmms-input px-3 py-2 text-xs min-h-[40px]"
                   >
                     <option value="ALL">All Modules</option>
                     {auditModules.map((m) => (
@@ -2742,7 +2940,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={handleExportAuditLogsCsv}
-                    className="px-3 py-1.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    className="px-3.5 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Export CSV</span>
@@ -2750,86 +2948,112 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
-                      <th className="py-2.5 px-4">Timestamp</th>
-                      <th className="py-2.5 px-3">Company</th>
-                      <th className="py-2.5 px-3">Actor Email &amp; Role</th>
-                      <th className="py-2.5 px-3">Module &amp; Action</th>
-                      <th className="py-2.5 px-3">Entity</th>
-                      <th className="py-2.5 px-3">Details</th>
-                      <th className="py-2.5 px-4">Origin / IP</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-color)] text-xs">
+              {filteredLogs.length === 0 ? (
+                <EmptyState
+                  icon={<Activity className="w-6 h-6" />}
+                  title="No matching audit events"
+                  description="Clear filters or wait for new workspace activity."
+                />
+              ) : (
+                <>
+                  {/* Mobile Cards */}
+                  <div className="md:hidden divide-y divide-[var(--border-color)]">
                     {filteredLogs.map((log) => (
-                      <tr
-                        key={`${log.id}-${log.createdAt}-${log.entityCode}`}
-                        className="hover:bg-[var(--bg-secondary)]/60 transition-colors"
-                      >
-                        <td className="py-2.5 px-4 font-mono-tech text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
-                          {new Date(log.createdAt).toLocaleString()}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tech font-semibold text-[var(--accent-text)]">
-                          {log.companyCode || 'GLOBAL'}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
-                            {log.actorEmail}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
-                            {log.actorRole}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono-tech font-bold text-[var(--text-primary)]">
-                            {log.action}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
-                            {log.module}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tech text-[var(--accent-text)]">
-                          {log.entityCode}
-                        </td>
-                        <td className="py-2.5 px-3 text-[var(--text-primary)] max-w-md">
-                          {log.details}
-                        </td>
-                        <td className="py-2.5 px-4 font-mono-tech text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                          {log.ipAddress || 'Verified Token'}
-                        </td>
-                      </tr>
+                      <div key={`${log.id}-${log.createdAt}-${log.entityCode}`} className="p-4 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <StatusBadge tone="info">{log.companyCode || 'GLOBAL'}</StatusBadge>
+                          <span className="text-[11px] font-mono-tech text-[var(--text-muted)] tabular-nums">
+                            {new Date(log.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="font-mono-tech font-bold text-[var(--text-heading)]">
+                          {log.action} &middot; {log.entityCode}
+                        </div>
+                        <p className="text-[var(--text-primary)]">{log.details}</p>
+                        <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                          {log.actorEmail} ({log.actorRole}) &middot; {log.module}
+                        </div>
+                      </div>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                          <th className="py-2.5 px-4">Timestamp</th>
+                          <th className="py-2.5 px-3">Company</th>
+                          <th className="py-2.5 px-3">Actor Email &amp; Role</th>
+                          <th className="py-2.5 px-3">Module &amp; Action</th>
+                          <th className="py-2.5 px-3">Entity</th>
+                          <th className="py-2.5 px-3">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-color)] text-xs">
+                        {filteredLogs.map((log) => (
+                          <tr
+                            key={`${log.id}-${log.createdAt}-${log.entityCode}`}
+                            className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
+                          >
+                            <td className="py-2.5 px-4 font-mono-tech text-[11px] text-[var(--text-secondary)] whitespace-nowrap tabular-nums">
+                              {new Date(log.createdAt).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono-tech font-semibold text-[var(--accent-text)]">
+                              {log.companyCode || 'GLOBAL'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
+                                {log.actorEmail}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-secondary)]">
+                                {log.actorRole}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-mono-tech font-bold text-[var(--text-primary)]">
+                                {log.action}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-secondary)]">
+                                {log.module}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono-tech text-[var(--accent-text)]">
+                              {log.entityCode}
+                            </td>
+                            <td className="py-2.5 px-3 text-[var(--text-primary)] max-w-md">
+                              {log.details}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
           {/* =================================================================
-              TAB 7: SYSTEM ANNOUNCEMENTS & APPROVAL REQUESTS
+              TAB 8: SYSTEM ANNOUNCEMENTS & APPROVAL REQUESTS
               ================================================================= */}
           {activeTab === 'announcements' && (
             <div className="space-y-6">
-              {/* Section A: Global Broadcast Banner Composer & Active List */}
-              <div className="cmms-card rounded-md p-5 space-y-4">
+              <div className="cmms-card p-5 space-y-4">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
                     <Megaphone className="w-4 h-4 text-[var(--accent-color)]" />
-                    <span>Global Broadcast Banner System (Send Notice to Active Users)</span>
+                    <span>Global Broadcast Banner System</span>
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Broadcast real-time system notices, maintenance windows, or alerts to all
-                    companies or a specific company workspace.
+                    Broadcast system notices, maintenance windows, or alerts to all companies or a specific workspace.
                   </p>
                 </div>
 
                 <form onSubmit={handlePublishAnnouncement} className="space-y-3">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div className="md:col-span-1">
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                         Announcement Title *
                       </label>
                       <input
@@ -2837,12 +3061,12 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         required
                         value={noticeTitle}
                         onChange={(e) => setNoticeTitle(e.target.value)}
-                        placeholder="e.g. Scheduled Cloud SQL Upgrade"
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                        placeholder="e.g. Scheduled Maintenance"
+                        className="w-full cmms-input px-3 py-2 text-xs min-h-[40px]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                         Severity Level
                       </label>
                       <select
@@ -2850,7 +3074,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         onChange={(e) =>
                           setNoticeSeverity(e.target.value as 'Info' | 'Warning' | 'Critical')
                         }
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                        className="w-full cmms-input px-3 py-2 text-xs min-h-[40px]"
                       >
                         <option value="Info">Info (Blue Notice)</option>
                         <option value="Warning">Warning (Amber Alert)</option>
@@ -2858,15 +3082,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                         Target Audience
                       </label>
                       <select
                         value={noticeTargetCompany}
                         onChange={(e) => setNoticeTargetCompany(e.target.value)}
-                        className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-primary)]"
+                        className="w-full cmms-input px-3 py-2 text-xs font-mono-tech min-h-[40px]"
                       >
-                        <option value="ALL">ALL COMPANIES (Global Broadcast)</option>
+                        <option value="ALL">ALL COMPANIES (Global)</option>
                         {overview.companies.map((c) => (
                           <option key={c.companyCode} value={c.companyCode}>
                             {c.companyName} ({c.companyCode})
@@ -2883,87 +3107,91 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       value={noticeMessage}
                       onChange={(e) => setNoticeMessage(e.target.value)}
                       placeholder="Write broadcast banner message visible at the top of user screens..."
-                      className="flex-1 px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
+                      className="flex-1 cmms-input px-3.5 py-2 text-xs min-h-[42px]"
                     />
                     <button
                       type="submit"
                       disabled={publishingNotice}
-                      className="px-4 py-2 rounded bg-[var(--accent-color)] hover:opacity-95 text-white text-xs font-semibold whitespace-nowrap"
+                      className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap min-h-[42px] cursor-pointer"
                     >
-                      {publishingNotice ? 'Broadcasting...' : 'Publish Broadcast Banner'}
+                      {publishingNotice ? 'Broadcasting...' : 'Publish Banner'}
                     </button>
                   </div>
                 </form>
 
-                {/* Active & Archived Broadcast List */}
                 <div className="pt-3 border-t border-[var(--border-color)] space-y-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                     Configured Broadcast Banners ({overview.announcements.length})
                   </div>
-                  {overview.announcements.map((item) => (
-                    <div
-                      key={item.id}
-                      className={`p-3 rounded border flex flex-wrap items-center justify-between gap-3 text-xs ${
-                        item.severity === 'Critical'
-                          ? 'cmms-badge-critical'
-                          : item.severity === 'Warning'
-                          ? 'cmms-badge-warning'
-                          : 'cmms-badge-info'
-                      }`}
-                    >
-                      <div className="space-y-0.5">
-                        <div className="font-bold flex items-center gap-2">
-                          <span>{item.title}</span>
-                          <span className="font-mono-tech text-[11px] opacity-80">
-                            Target: {item.targetCompanyCode} &middot;{' '}
-                            {item.active ? 'LIVE' : 'PAUSED'}
-                          </span>
-                        </div>
-                        <div>{item.message}</div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleAnnouncement(item)}
-                          className="px-2.5 py-1 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-primary)]"
-                        >
-                          {item.active ? 'Pause' : 'Activate'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAnnouncement(item.id)}
-                          className="p-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-red-600"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                  {overview.announcements.length === 0 ? (
+                    <div className="text-xs text-[var(--text-muted)] py-3">
+                      No active broadcast banners configured.
                     </div>
-                  ))}
+                  ) : (
+                    overview.announcements.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs ${
+                          item.severity === 'Critical'
+                            ? 'cmms-badge-critical'
+                            : item.severity === 'Warning'
+                            ? 'cmms-badge-warning'
+                            : 'cmms-badge-info'
+                        }`}
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-bold flex flex-wrap items-center gap-2">
+                            <span>{item.title}</span>
+                            <span className="font-mono-tech text-[11px] opacity-85">
+                              Target: {item.targetCompanyCode} &middot;{' '}
+                              {item.active ? 'LIVE' : 'PAUSED'}
+                            </span>
+                          </div>
+                          <div>{item.message}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAnnouncement(item)}
+                            className="px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] min-h-[36px] cursor-pointer"
+                          >
+                            {item.active ? 'Pause' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAnnouncement(item.id)}
+                            className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-red-600 min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 
-              {/* Section B: Cross-Company Update Request Approval Queue */}
-              <div className="cmms-card rounded-md p-5 space-y-4">
-                <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+              <div className="cmms-card overflow-hidden">
+                <div className="px-5 py-4 border-b border-[var(--border-color)]">
+                  <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
                     <MessageSquarePlus className="w-4 h-4 text-emerald-500" />
                     <span>
-                      Cross-Company Update &amp; Feature Approval Requests (
-                      {overview.updateRequests.length})
+                      Cross-Company Update &amp; Feature Requests ({overview.updateRequests.length})
                     </span>
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Review, approve, or reply to pending update requests submitted by Plant Admins
-                    and engineers across all registered companies.
+                    Review, approve, or reply to pending requests from Plant Admins and staff.
                   </p>
                 </div>
 
                 {overview.updateRequests.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
-                    No update requests have been submitted yet.
-                  </div>
+                  <EmptyState
+                    icon={<MessageSquarePlus className="w-6 h-6" />}
+                    title="No update requests submitted"
+                    description="Requests from companies will appear here for review."
+                  />
                 ) : (
-                  <div className="space-y-3">
+                  <div className="divide-y divide-[var(--border-color)]">
                     {overview.updateRequests.map((req) => {
                       const replyVal =
                         replyDrafts[req.id] !== undefined
@@ -2973,82 +3201,81 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         statusDrafts[req.id] !== undefined ? statusDrafts[req.id] : req.status;
 
                       return (
-                        <div
-                          key={req.id}
-                          className="p-4 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3"
-                        >
+                        <div key={req.id} className="p-4 sm:p-5 space-y-3">
                           <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
+                            <div className="min-w-0">
                               <div className="text-xs font-mono-tech text-[var(--accent-text)] font-semibold">
                                 {req.requestCode} &middot; {req.companyName} ({req.companyCode})
-                                &middot; {req.requestType} &middot; Module: {req.targetModule}
+                                &middot; {req.targetModule}
                               </div>
-                              <h4 className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
+                              <h4 className="text-sm font-bold text-[var(--text-heading)] mt-0.5">
                                 {req.title}
                               </h4>
-                              <p className="text-xs text-[var(--text-secondary)] mt-1">
+                              <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
                                 {req.description}
                               </p>
                             </div>
-                            <span className="text-xs font-mono-tech font-semibold text-[var(--text-secondary)]">
-                              Status: {req.status}
-                            </span>
+                            <StatusBadge
+                              tone={
+                                req.status === 'Completed / Live' || req.status === 'Approved'
+                                  ? 'success'
+                                  : req.status === 'Rejected'
+                                  ? 'critical'
+                                  : 'warning'
+                              }
+                            >
+                              {req.status}
+                            </StatusBadge>
                           </div>
 
                           <div className="text-[11px] font-mono-tech text-[var(--text-muted)]">
-                            Submitted by: {req.senderName} ({req.senderEmail} &bull;{' '}
-                            {req.senderRole}) on {new Date(req.createdAt).toLocaleString()}
+                            Submitted by: {req.senderName} ({req.senderEmail} &middot; {req.senderRole})
+                            on {new Date(req.createdAt).toLocaleString()}
                           </div>
 
-                          <div className="pt-2 border-t border-[var(--border-color)] grid grid-cols-1 md:grid-cols-4 gap-2.5">
-                            <div className="md:col-span-1">
-                              <select
-                                value={statusVal}
-                                onChange={(e) =>
-                                  setStatusDrafts((prev) => ({
-                                    ...prev,
-                                    [req.id]: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
-                              >
-                                <option value="Pending Review">Pending Review</option>
-                                <option value="Approved">Approved</option>
-                                <option value="In Progress">In Progress</option>
-                                <option value="Completed / Live">Completed / Live</option>
-                                <option value="Rejected">Rejected</option>
-                              </select>
-                            </div>
-                            <div className="md:col-span-2">
-                              <input
-                                type="text"
-                                value={replyVal}
-                                onChange={(e) =>
-                                  setReplyDrafts((prev) => ({
-                                    ...prev,
-                                    [req.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder="Write Super Admin approval note or response..."
-                                className="w-full px-3 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
-                              />
-                            </div>
-                            <div className="md:col-span-1 flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onRespondToUpdateRequest(req.id, statusVal, replyVal);
-                                  setStatusBanner({
-                                    type: 'success',
-                                    text: `Updated request ${req.requestCode} to [${statusVal}].`,
-                                  });
-                                  await fetchOverview();
-                                }}
-                                className="w-full py-1.5 px-3 rounded bg-[var(--accent-color)] hover:opacity-95 text-white text-xs font-semibold"
-                              >
-                                Save Decision
-                              </button>
-                            </div>
+                          <div className="pt-2 grid grid-cols-1 md:grid-cols-4 gap-2.5">
+                            <select
+                              value={statusVal}
+                              onChange={(e) =>
+                                setStatusDrafts((prev) => ({
+                                  ...prev,
+                                  [req.id]: e.target.value,
+                                }))
+                              }
+                              className="cmms-input px-3 py-2 text-xs min-h-[40px]"
+                            >
+                              <option value="Pending Review">Pending Review</option>
+                              <option value="Approved">Approved</option>
+                              <option value="In Progress">In Progress</option>
+                              <option value="Completed / Live">Completed / Live</option>
+                              <option value="Rejected">Rejected</option>
+                            </select>
+                            <input
+                              type="text"
+                              value={replyVal}
+                              onChange={(e) =>
+                                setReplyDrafts((prev) => ({
+                                  ...prev,
+                                  [req.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Write Super Admin approval note or response..."
+                              className="md:col-span-2 cmms-input px-3 py-2 text-xs min-h-[40px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onRespondToUpdateRequest(req.id, statusVal, replyVal);
+                                setStatusBanner({
+                                  type: 'success',
+                                  text: `Updated request ${req.requestCode} to [${statusVal}].`,
+                                });
+                                await fetchOverview();
+                              }}
+                              className="py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+                            >
+                              Save Decision
+                            </button>
                           </div>
                         </div>
                       );
@@ -3061,493 +3288,447 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         </section>
       </div>
 
-      {/* =====================================================================
-          MODAL 1: EDIT / SUSPEND USER MODAL
-          ===================================================================== */}
-      {confirmSendModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="cmms-card rounded-md max-w-lg w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
-              <div className="flex items-center gap-2">
-                <Mail className="w-4 h-4 text-[var(--accent-color)]" />
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                  Confirm Official Mass Email Broadcast
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConfirmSendModalOpen(false)}
-                className="text-xs text-[var(--text-secondary)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* CONFIRMATION MODAL FOR MASS EMAIL BROADCAST */}
+      <ModalShell
+        isOpen={confirmSendModalOpen}
+        onClose={() => setConfirmSendModalOpen(false)}
+        title="Confirm Mass Email Broadcast"
+        subtitle={`${OFFICIAL_SENDER_NAME} <${OFFICIAL_SENDER_EMAIL}>`}
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setConfirmSendModalOpen(false)}
+              className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-secondary)] min-h-[40px] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={sendingEmailBroadcast}
+              onClick={handleConfirmAndSendMassEmail}
+              className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-bold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {sendingEmailBroadcast
+                  ? 'Dispatching...'
+                  : `Send to ${finalRecipientEmails.length} Users`}
+              </span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="p-3 rounded-xl cmms-badge-info space-y-1">
+            <div>
+              From: <strong>{OFFICIAL_SENDER_NAME} &lt;{OFFICIAL_SENDER_EMAIL}&gt;</strong>
             </div>
-
-            <div className="space-y-2.5 text-xs">
-              <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Official Sender Name:</span>
-                  <strong className="text-[var(--text-primary)]">{OFFICIAL_SENDER_NAME}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Official Sender Email:</span>
-                  <strong className="font-mono-tech text-[var(--accent-text)]">
-                    {OFFICIAL_SENDER_EMAIL}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Target Audience:</span>
-                  <strong className="text-[var(--text-primary)]">
-                    {targetAudienceSummaryLabel}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Total BCC Recipients:</span>
-                  <strong className="font-mono-tech text-emerald-500">
-                    {finalRecipientEmails.length} User Email(s)
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Attached Files:</span>
-                  <strong className="font-mono-tech text-[var(--text-primary)]">
-                    {emailAttachments.length} File(s)
-                  </strong>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[11px] text-[var(--text-secondary)] mb-1">Subject:</div>
-                <div className="p-2.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold text-[var(--text-primary)]">
-                  {emailSubject}
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[11px] text-[var(--text-secondary)] mb-1">
-                  BCC Recipient Preview ({finalRecipientEmails.length}):
-                </div>
-                <div className="p-2.5 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[11px] text-[var(--text-secondary)] max-h-24 overflow-y-auto">
-                  {finalRecipientEmails.join(', ')}
-                </div>
-              </div>
+            <div>
+              Recipients (BCC): <strong>{finalRecipientEmails.length} User(s)</strong> (
+              {targetAudienceSummaryLabel})
             </div>
+            <div>
+              Attachments: <strong>{emailAttachments.length} File(s)</strong>
+            </div>
+          </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-color)] text-xs">
-              <button
-                type="button"
-                onClick={() => setConfirmSendModalOpen(false)}
-                className="px-4 py-2 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={sendingEmailBroadcast}
-                onClick={handleConfirmAndSendMassEmail}
-                className="px-4 py-2 rounded bg-[var(--accent-color)] text-white font-bold inline-flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>
-                  {sendingEmailBroadcast
-                    ? 'Dispatching Broadcast...'
-                    : `Confirm & Send to ${finalRecipientEmails.length} Users`}
-                </span>
-              </button>
+          <div>
+            <div className="text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+              Subject
+            </div>
+            <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold text-[var(--text-primary)]">
+              {emailSubject}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+              BCC Recipient List ({finalRecipientEmails.length})
+            </div>
+            <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[11px] text-[var(--text-secondary)] max-h-28 overflow-y-auto break-all">
+              {finalRecipientEmails.join(', ')}
             </div>
           </div>
         </div>
-      )}
+      </ModalShell>
 
-      {/* =====================================================================
-          MODAL 1: EDIT / SUSPEND USER MODAL
-          ===================================================================== */}
-      {editingUser && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="cmms-card rounded-md max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                Edit User Role &amp; Access Status
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+      {/* EDIT / SUSPEND USER MODAL */}
+      <ModalShell
+        isOpen={Boolean(editingUser)}
+        onClose={() => setEditingUser(null)}
+        title="Edit User Role & Access Status"
+        subtitle={editingUser ? `${editingUser.email} (${editingUser.companyCode})` : undefined}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditingUser(null)}
+              className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-secondary)] min-h-[40px] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="super-admin-edit-user-form"
+              disabled={savingUser}
+              className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+            >
+              {savingUser ? 'Saving...' : 'Save Changes'}
+            </button>
+          </>
+        }
+      >
+        {editingUser && (
+          <form id="super-admin-edit-user-form" onSubmit={handleSaveUserEdit} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                Assigned Role
+              </label>
+              <select
+                value={editUserRole}
+                onChange={(e) => setEditUserRole(e.target.value)}
+                className="w-full cmms-input px-3 py-2 text-xs min-h-[42px]"
               >
-                <X className="w-4 h-4" />
-              </button>
+                {SUPER_ADMIN_ROLE_OPTIONS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <form onSubmit={handleSaveUserEdit} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[var(--text-secondary)] mb-1">User Email</label>
-                <div className="px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[var(--text-primary)]">
-                  {editingUser.email} ({editingUser.companyCode})
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[var(--text-secondary)] mb-1">Assigned Role</label>
-                <select
-                  value={editUserRole}
-                  onChange={(e) => setEditUserRole(e.target.value)}
-                  className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-primary)]"
-                >
-                  {SUPER_ADMIN_ROLE_OPTIONS.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[var(--text-secondary)] mb-1">Duty Shift</label>
-                <select
-                  value={editUserShift}
-                  onChange={(e) => setEditUserShift(e.target.value)}
-                  className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[var(--text-primary)]"
-                >
-                  {PLANT_SHIFTS.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[var(--text-secondary)] mb-1">Account Status</label>
-                <select
-                  value={editUserStatus}
-                  onChange={(e) => setEditUserStatus(e.target.value as 'Active' | 'Suspended')}
-                  className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-primary)]"
-                >
-                  <option value="Active">Active (Full Role Access)</option>
-                  <option value="Suspended">Suspended (Block Workspace Access)</option>
-                </select>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-color)]">
-                <button
-                  type="button"
-                  onClick={() => setEditingUser(null)}
-                  className="px-4 py-2 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingUser}
-                  className="px-4 py-2 rounded bg-[var(--accent-color)] text-white font-semibold"
-                >
-                  {savingUser ? 'Saving...' : 'Save Changes'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          MODAL 2: EDIT SUBSCRIPTION & USAGE QUOTAS MODAL
-          ===================================================================== */}
-      {editingSub && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="cmms-card rounded-md max-w-lg w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                  Configure Plan &amp; Limits — {editingSub.companyName}
-                </h3>
-                <div className="text-xs font-mono-tech text-[var(--accent-text)]">
-                  {editingSub.companyCode}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingSub(null)}
-                className="text-xs text-[var(--text-secondary)]"
+            <div>
+              <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                Duty Shift
+              </label>
+              <select
+                value={editUserShift}
+                onChange={(e) => setEditUserShift(e.target.value)}
+                className="w-full cmms-input px-3 py-2 text-xs font-mono-tech min-h-[42px]"
               >
-                <X className="w-4 h-4" />
-              </button>
+                {PLANT_SHIFTS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <form onSubmit={handleSaveSubscription} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                Account Status
+              </label>
+              <select
+                value={editUserStatus}
+                onChange={(e) => setEditUserStatus(e.target.value as 'Active' | 'Suspended')}
+                className="w-full cmms-input px-3 py-2 text-xs min-h-[42px]"
+              >
+                <option value="Active">Active (Full Role Access)</option>
+                <option value="Suspended">Suspended (Block Workspace Access)</option>
+              </select>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* EDIT SUBSCRIPTION & USAGE QUOTAS MODAL */}
+      <ModalShell
+        isOpen={Boolean(editingSub)}
+        onClose={() => setEditingSub(null)}
+        title={editingSub ? `Configure Plan — ${editingSub.companyName}` : 'Configure Plan'}
+        subtitle={editingSub?.companyCode}
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditingSub(null)}
+              className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-secondary)] min-h-[40px] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="super-admin-edit-sub-form"
+              disabled={savingSub}
+              className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+            >
+              {savingSub ? 'Saving...' : 'Save Subscription & Quotas'}
+            </button>
+          </>
+        }
+      >
+        {editingSub && (
+          <form id="super-admin-edit-sub-form" onSubmit={handleSaveSubscription} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                Quick Select Plan Preset
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['Free', 'Pro', 'Enterprise'] as SubscriptionPlanTier[]).map((tier) => {
+                  const preset = PLAN_PRESETS[tier];
+                  const selected = editingSub.plan === tier;
+                  return (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() =>
+                        setEditingSub({
+                          ...editingSub,
+                          plan: tier,
+                          maxMachines: preset.maxMachines,
+                          maxUsers: preset.maxUsers,
+                          maxStoreItems: preset.maxStoreItems,
+                        })
+                      }
+                      className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'cmms-badge-info border-[var(--accent-color)]'
+                          : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <div className="font-bold text-[var(--text-heading)]">{tier}</div>
+                      <div className="text-[10px] font-mono-tech mt-0.5">
+                        {preset.maxMachines} Mach &middot; {preset.maxUsers} Users
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[var(--text-secondary)] mb-1">
-                  Quick Select Plan Preset
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                  Plant Location
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['Free', 'Pro', 'Enterprise'] as SubscriptionPlanTier[]).map((tier) => {
-                    const preset = PLAN_PRESETS[tier];
-                    const selected = editingSub.plan === tier;
-                    return (
-                      <button
-                        key={tier}
-                        type="button"
-                        onClick={() =>
-                          setEditingSub({
-                            ...editingSub,
-                            plan: tier,
-                            maxMachines: preset.maxMachines,
-                            maxUsers: preset.maxUsers,
-                            maxStoreItems: preset.maxStoreItems,
-                          })
-                        }
-                        className={`p-2.5 rounded border text-left transition-colors ${
-                          selected
-                            ? 'cmms-badge-info border-[var(--accent-color)]'
-                            : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        <div className="font-bold text-[var(--text-primary)]">{tier}</div>
-                        <div className="text-[10px] font-mono-tech mt-0.5">
-                          {preset.maxMachines} Mach &middot; {preset.maxUsers} Users
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                <input
+                  type="text"
+                  value={editingSub.plantLocation}
+                  onChange={(e) =>
+                    setEditingSub({ ...editingSub, plantLocation: e.target.value })
+                  }
+                  className="w-full cmms-input px-3 py-2 text-xs min-h-[40px]"
+                />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[var(--text-secondary)] mb-1">Plant Location</label>
-                  <input
-                    type="text"
-                    value={editingSub.plantLocation}
-                    onChange={(e) =>
-                      setEditingSub({ ...editingSub, plantLocation: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[var(--text-secondary)] mb-1">
-                    Subscription Status
-                  </label>
-                  <select
-                    value={editingSub.status}
-                    onChange={(e) =>
-                      setEditingSub({
-                        ...editingSub,
-                        status: e.target.value as CompanySubscriptionConfig['status'],
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-primary)]"
-                  >
-                    <option value="Active">Active</option>
-                    <option value="Trial">Trial</option>
-                    <option value="Past Due">Past Due</option>
-                    <option value="Suspended">Suspended</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[var(--text-secondary)] mb-1">Expires On</label>
-                  <input
-                    type="date"
-                    value={editingSub.expiresAt}
-                    onChange={(e) => setEditingSub({ ...editingSub, expiresAt: e.target.value })}
-                    className="w-full px-2.5 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[var(--text-secondary)] mb-1">Max Machines</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={editingSub.maxMachines}
-                    onChange={(e) =>
-                      setEditingSub({ ...editingSub, maxMachines: Number(e.target.value) })
-                    }
-                    className="w-full px-2.5 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[var(--text-secondary)] mb-1">Max Users</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={editingSub.maxUsers}
-                    onChange={(e) =>
-                      setEditingSub({ ...editingSub, maxUsers: Number(e.target.value) })
-                    }
-                    className="w-full px-2.5 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[var(--text-secondary)] mb-1">Max Store Items</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={editingSub.maxStoreItems}
-                    onChange={(e) =>
-                      setEditingSub({ ...editingSub, maxStoreItems: Number(e.target.value) })
-                    }
-                    className="w-full px-2.5 py-2 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[var(--text-primary)]"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-color)]">
-                <button
-                  type="button"
-                  onClick={() => setEditingSub(null)}
-                  className="px-4 py-2 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingSub}
-                  className="px-4 py-2 rounded bg-[var(--accent-color)] text-white font-semibold"
-                >
-                  {savingSub ? 'Saving...' : 'Save Subscription & Quotas'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          MODAL 3: WORKSPACE INSPECTOR (LIVE DATA PREVIEW + FULL BYPASS)
-          ===================================================================== */}
-      {inspectTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="cmms-card rounded-md max-w-4xl w-full p-6 space-y-4 max-h-[90vh] flex flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-color)] pb-3">
               <div>
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                  Workspace Inspector — {inspectTarget.companyName} ({inspectTarget.companyCode})
-                </h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Read-only live data inspection or switch into this workspace for full editing.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const code = inspectTarget.companyCode;
-                    const name = inspectTarget.companyName;
-                    setInspectTarget(null);
-                    onSelectCompanyWorkspace(code, name);
-                  }}
-                  className="px-3 py-1.5 rounded bg-[var(--accent-color)] text-white text-xs font-semibold"
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                  Subscription Status
+                </label>
+                <select
+                  value={editingSub.status}
+                  onChange={(e) =>
+                    setEditingSub({
+                      ...editingSub,
+                      status: e.target.value as CompanySubscriptionConfig['status'],
+                    })
+                  }
+                  className="w-full cmms-input px-3 py-2 text-xs min-h-[40px]"
                 >
-                  Enter Full Workspace &rarr;
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInspectTarget(null)}
-                  className="p-1.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                  <option value="Active">Active</option>
+                  <option value="Trial">Trial</option>
+                  <option value="Past Due">Past Due</option>
+                  <option value="Suspended">Suspended</option>
+                </select>
               </div>
             </div>
 
-            {inspectTarget.loading || !inspectTarget.data ? (
-              <div className="py-12 text-center text-xs font-mono-tech text-[var(--text-secondary)]">
-                Loading isolated workspace records for {inspectTarget.companyCode}...
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                  Expires On
+                </label>
+                <input
+                  type="date"
+                  value={editingSub.expiresAt}
+                  onChange={(e) => setEditingSub({ ...editingSub, expiresAt: e.target.value })}
+                  className="w-full cmms-input px-2.5 py-2 font-mono-tech text-xs min-h-[40px]"
+                />
               </div>
-            ) : (
-              <div className="overflow-y-auto space-y-4 pr-1 text-xs">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-tech">
-                  <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)]">
-                    <div className="text-[var(--text-secondary)]">Users</div>
-                    <div className="text-lg font-bold text-[var(--text-primary)]">
-                      {inspectTarget.data.users.length}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)]">
-                    <div className="text-[var(--text-secondary)]">Machines</div>
-                    <div className="text-lg font-bold text-[var(--text-primary)]">
-                      {inspectTarget.data.machines.length}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)]">
-                    <div className="text-[var(--text-secondary)]">Breakdown Logs</div>
-                    <div className="text-lg font-bold text-[var(--text-primary)]">
-                      {inspectTarget.data.breakdownLogs.length}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)]">
-                    <div className="text-[var(--text-secondary)]">Spare Parts</div>
-                    <div className="text-lg font-bold text-[var(--text-primary)]">
-                      {inspectTarget.data.spareParts.length}
-                    </div>
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                  Max Machines
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editingSub.maxMachines}
+                  onChange={(e) =>
+                    setEditingSub({ ...editingSub, maxMachines: Number(e.target.value) })
+                  }
+                  className="w-full cmms-input px-2.5 py-2 font-mono-tech text-xs min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                  Max Users
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editingSub.maxUsers}
+                  onChange={(e) =>
+                    setEditingSub({ ...editingSub, maxUsers: Number(e.target.value) })
+                  }
+                  className="w-full cmms-input px-2.5 py-2 font-mono-tech text-xs min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                  Max Spares
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editingSub.maxStoreItems}
+                  onChange={(e) =>
+                    setEditingSub({ ...editingSub, maxStoreItems: Number(e.target.value) })
+                  }
+                  className="w-full cmms-input px-2.5 py-2 font-mono-tech text-xs min-h-[40px]"
+                />
+              </div>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* WORKSPACE INSPECTOR MODAL */}
+      <ModalShell
+        isOpen={Boolean(inspectTarget)}
+        onClose={() => setInspectTarget(null)}
+        title={
+          inspectTarget
+            ? `Workspace Inspector — ${inspectTarget.companyName} (${inspectTarget.companyCode})`
+            : 'Workspace Inspector'
+        }
+        subtitle="Read-only live data inspection or enter full workspace."
+        maxWidthClass="max-w-4xl"
+        footer={
+          inspectTarget && (
+            <>
+              <button
+                type="button"
+                onClick={() => setInspectTarget(null)}
+                className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-secondary)] min-h-[40px] cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const code = inspectTarget.companyCode;
+                  const name = inspectTarget.companyName;
+                  setInspectTarget(null);
+                  onSelectCompanyWorkspace(code, name);
+                }}
+                className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+              >
+                Enter Full Workspace &rarr;
+              </button>
+            </>
+          )
+        }
+      >
+        {inspectTarget && (
+          inspectTarget.loading || !inspectTarget.data ? (
+            <div className="py-12 text-center text-xs font-mono-tech text-[var(--text-secondary)]">
+              Loading isolated workspace records for {inspectTarget.companyCode}...
+            </div>
+          ) : (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-tech tabular-nums">
+                <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
+                  <div className="text-[var(--text-secondary)]">Users</div>
+                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                    {inspectTarget.data.users.length}
                   </div>
                 </div>
-
-                <div>
-                  <div className="font-bold text-[var(--text-primary)] mb-1.5">
-                    Registered Users in {inspectTarget.companyCode}
+                <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
+                  <div className="text-[var(--text-secondary)]">Machines</div>
+                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                    {inspectTarget.data.machines.length}
                   </div>
-                  <div className="border border-[var(--border-color)] rounded overflow-hidden">
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
+                  <div className="text-[var(--text-secondary)]">Breakdowns</div>
+                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                    {inspectTarget.data.breakdownLogs.length}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
+                  <div className="text-[var(--text-secondary)]">Spare Parts</div>
+                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                    {inspectTarget.data.spareParts.length}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold text-[var(--text-heading)] mb-1.5">
+                  Registered Users ({inspectTarget.data.users.length})
+                </div>
+                <div className="border border-[var(--border-color)] rounded-xl overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[var(--bg-secondary)] text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                        <th className="py-2 px-3">Email</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">Shift</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-color)]">
+                      {inspectTarget.data.users.map((u) => (
+                        <tr key={u.id}>
+                          <td className="py-2 px-3 font-mono-tech">{u.email}</td>
+                          <td className="py-2 px-3">{u.role}</td>
+                          <td className="py-2 px-3 font-mono-tech">{u.shift}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold text-[var(--text-heading)] mb-1.5">
+                  Machines &amp; Fleet Status ({inspectTarget.data.machines.length})
+                </div>
+                {inspectTarget.data.machines.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+                    No machines registered in this workspace yet.
+                  </div>
+                ) : (
+                  <div className="border border-[var(--border-color)] rounded-xl overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-[var(--bg-secondary)] text-[11px] font-mono-tech text-[var(--text-secondary)]">
-                          <th className="py-2 px-3">Email</th>
-                          <th className="py-2 px-3">Role</th>
-                          <th className="py-2 px-3">Shift</th>
+                          <th className="py-2 px-3">Code</th>
+                          <th className="py-2 px-3">Machine Name</th>
+                          <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Health</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-color)]">
-                        {inspectTarget.data.users.map((u) => (
-                          <tr key={u.id}>
-                            <td className="py-2 px-3 font-mono-tech">{u.email}</td>
-                            <td className="py-2 px-3">{u.role}</td>
-                            <td className="py-2 px-3 font-mono-tech">{u.shift}</td>
+                        {inspectTarget.data.machines.map((m) => (
+                          <tr key={m.id}>
+                            <td className="py-2 px-3 font-mono-tech">{m.code}</td>
+                            <td className="py-2 px-3">{m.name}</td>
+                            <td className="py-2 px-3 font-mono-tech">{m.status}</td>
+                            <td className="py-2 px-3 font-mono-tech tabular-nums">{m.healthScore}%</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                </div>
-
-                <div>
-                  <div className="font-bold text-[var(--text-primary)] mb-1.5">
-                    Machines &amp; Fleet Status ({inspectTarget.data.machines.length})
-                  </div>
-                  {inspectTarget.data.machines.length === 0 ? (
-                    <div className="p-3 rounded bg-[var(--bg-primary)] border border-[var(--border-color)] text-[var(--text-secondary)]">
-                      No machines registered in this workspace yet.
-                    </div>
-                  ) : (
-                    <div className="border border-[var(--border-color)] rounded overflow-hidden">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="bg-[var(--bg-secondary)] text-[11px] font-mono-tech text-[var(--text-secondary)]">
-                            <th className="py-2 px-3">Code</th>
-                            <th className="py-2 px-3">Machine Name</th>
-                            <th className="py-2 px-3">Status</th>
-                            <th className="py-2 px-3">Health</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border-color)]">
-                          {inspectTarget.data.machines.map((m) => (
-                            <tr key={m.id}>
-                              <td className="py-2 px-3 font-mono-tech">{m.code}</td>
-                              <td className="py-2 px-3">{m.name}</td>
-                              <td className="py-2 px-3 font-mono-tech">{m.status}</td>
-                              <td className="py-2 px-3 font-mono-tech">{m.healthScore}%</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
-      )}
+            </div>
+          )
+        )}
+      </ModalShell>
     </div>
   );
 };

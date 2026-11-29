@@ -1,0 +1,446 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdminEmail() {
+      return isVerifiedUser() && request.auth.token.email == 'mdmahfuj0987@gmail.com';
+    }
+
+    function isCompanyMember(companyCode) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/companies/$(companyCode)/members/$(request.auth.uid));
+    }
+
+    function getMemberData(companyCode) {
+      return get(/databases/$(database)/documents/companies/$(companyCode)/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveCompanyMember(companyCode) {
+      return isCompanyMember(companyCode) && getMemberData(companyCode).status == 'Active';
+    }
+
+    function isCompanyAdmin(companyCode) {
+      return isActiveCompanyMember(companyCode) && (
+        getMemberData(companyCode).role == 'Plant Admin' ||
+        getMemberData(companyCode).role == 'System Admin' ||
+        getMemberData(companyCode).role == 'Plant Manager'
+      );
+    }
+
+    function isBoundedMapList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidCompanyProfile(data, companyCode) {
+      return data.keys().hasAll([
+          'companyCode', 'companyName', 'plantLocation', 'ownerUid',
+          'plan', 'status', 'expiresAt', 'maxMachines', 'maxUsers',
+          'maxStoreItems', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'companyCode', 'companyName', 'plantLocation', 'ownerUid',
+          'plan', 'status', 'expiresAt', 'maxMachines', 'maxUsers',
+          'maxStoreItems', 'createdAt', 'updatedAt'
+        ]) &&
+        data.companyCode is string && data.companyCode == companyCode && data.companyCode.size() <= 128 &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+        data.plantLocation is string && data.plantLocation.size() <= 300 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.plan in ['Free', 'Pro', 'Enterprise'] &&
+        data.status in ['Active', 'Trial', 'Past Due', 'Suspended'] &&
+        data.expiresAt is string && data.expiresAt.size() <= 32 &&
+        data.maxMachines is number && data.maxMachines >= 1 && data.maxMachines <= 100000 &&
+        data.maxUsers is number && data.maxUsers >= 1 && data.maxUsers <= 100000 &&
+        data.maxStoreItems is number && data.maxStoreItems >= 1 && data.maxStoreItems <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlantMember(data, companyCode, uid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'companyCode', 'companyName',
+          'role', 'phone', 'shift', 'rlsPolicyLevel', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'companyCode', 'companyName',
+          'role', 'departmentId', 'phone', 'shift', 'rlsPolicyLevel', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160 &&
+        data.companyCode is string && data.companyCode == companyCode && data.companyCode.size() <= 128 &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+        data.role in [
+          'Plant Admin', 'Maintenance Engineer', 'Production Supervisor',
+          'Store Keeper', 'Procurement Officer', 'System Admin', 'Plant Manager', 'Operator'
+        ] &&
+        (!data.keys().hasAny(['departmentId']) || data.departmentId == null || data.departmentId is number) &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.shift is string && data.shift.size() >= 1 && data.shift.size() <= 80 &&
+        data.rlsPolicyLevel in ['FULL_RLS_SUPERUSER', 'COMPANY_RLS_SCOPED', 'SUSPENDED_ACCOUNT'] &&
+        data.status in ['Active', 'Suspended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyWorkspace(data, companyCode) {
+      return data.keys().hasAll([
+          'companyCode', 'updatedByUid', 'departments', 'users', 'sections',
+          'machines', 'components', 'spareParts', 'breakdownLogs', 'dailyMaintenance',
+          'preventiveSchedules', 'machineHistory', 'complaints', 'spareStock',
+          'stockIssues', 'stockReceives', 'lowStockAlerts', 'requisitions',
+          'approvals', 'purchaseHistory', 'activityLogs', 'documents',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'companyCode', 'updatedByUid', 'departments', 'users', 'sections',
+          'machines', 'components', 'spareParts', 'breakdownLogs', 'dailyMaintenance',
+          'preventiveSchedules', 'machineHistory', 'complaints', 'spareStock',
+          'stockIssues', 'stockReceives', 'lowStockAlerts', 'requisitions',
+          'approvals', 'purchaseHistory', 'activityLogs', 'documents',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.companyCode is string && data.companyCode == companyCode && data.companyCode.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        isBoundedMapList(data.departments, 200) &&
+        isBoundedMapList(data.users, 300) &&
+        isBoundedMapList(data.sections, 300) &&
+        isBoundedMapList(data.machines, 500) &&
+        isBoundedMapList(data.components, 800) &&
+        isBoundedMapList(data.spareParts, 800) &&
+        isBoundedMapList(data.breakdownLogs, 500) &&
+        isBoundedMapList(data.dailyMaintenance, 500) &&
+        isBoundedMapList(data.preventiveSchedules, 500) &&
+        isBoundedMapList(data.machineHistory, 500) &&
+        isBoundedMapList(data.complaints, 500) &&
+        isBoundedMapList(data.spareStock, 800) &&
+        isBoundedMapList(data.stockIssues, 500) &&
+        isBoundedMapList(data.stockReceives, 500) &&
+        isBoundedMapList(data.lowStockAlerts, 500) &&
+        isBoundedMapList(data.requisitions, 500) &&
+        isBoundedMapList(data.approvals, 500) &&
+        isBoundedMapList(data.purchaseHistory, 500) &&
+        isBoundedMapList(data.activityLogs, 300) &&
+        isBoundedMapList(data.documents, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUpdateRequest(data) {
+      return data.keys().hasAll([
+          'id', 'requestCode', 'companyCode', 'companyName', 'senderUid',
+          'senderEmail', 'senderName', 'senderRole', 'requestType', 'targetModule',
+          'priority', 'title', 'description', 'status', 'superAdminReply',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'requestCode', 'companyCode', 'companyName', 'senderUid',
+          'senderEmail', 'senderName', 'senderRole', 'requestType', 'targetModule',
+          'priority', 'title', 'description', 'status', 'superAdminReply',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is number &&
+        data.requestCode is string && data.requestCode.size() >= 1 && data.requestCode.size() <= 64 &&
+        data.companyCode is string && data.companyCode.size() >= 1 && data.companyCode.size() <= 128 &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 200 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160 &&
+        data.senderRole is string && data.senderRole.size() >= 1 && data.senderRole.size() <= 80 &&
+        data.requestType is string && data.requestType.size() >= 1 && data.requestType.size() <= 80 &&
+        data.targetModule is string && data.targetModule.size() >= 1 && data.targetModule.size() <= 80 &&
+        data.priority in ['Low', 'Normal', 'High', 'Critical'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
+        data.status in ['Pending Review', 'Approved', 'In Progress', 'Under Development', 'Planned', 'Completed', 'Completed / Live', 'Rejected'] &&
+        data.superAdminReply is string && data.superAdminReply.size() <= 2000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'message', 'severity', 'targetCompanyCode',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'message', 'severity', 'targetCompanyCode',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is number &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+        data.severity in ['Info', 'Warning', 'Critical'] &&
+        data.targetCompanyCode is string && data.targetCompanyCode.size() >= 1 && data.targetCompanyCode.size() <= 128 &&
+        data.active is bool &&
+        data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmailBroadcast(data) {
+      return data.keys().hasAll([
+          'id', 'broadcastCode', 'subject', 'bodyText', 'senderEmail',
+          'senderName', 'targetAudienceLabel', 'recipientCount', 'recipientEmails',
+          'attachments', 'deliveryMode', 'sentBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'broadcastCode', 'subject', 'bodyText', 'senderEmail',
+          'senderName', 'targetAudienceLabel', 'recipientCount', 'recipientEmails',
+          'attachments', 'deliveryMode', 'sentBy', 'createdAt'
+        ]) &&
+        data.id is number &&
+        data.broadcastCode is string && data.broadcastCode.size() >= 1 && data.broadcastCode.size() <= 64 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 250 &&
+        data.bodyText is string && data.bodyText.size() >= 1 && data.bodyText.size() <= 10000 &&
+        data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 200 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160 &&
+        data.targetAudienceLabel is string && data.targetAudienceLabel.size() >= 1 && data.targetAudienceLabel.size() <= 200 &&
+        data.recipientCount is number && data.recipientCount >= 0 && data.recipientCount <= 500 &&
+        isBoundedStringList(data.recipientEmails, 500) &&
+        isBoundedMapList(data.attachments, 20) &&
+        data.deliveryMode in ['SMTP_VERIFIED', 'QUEUED_GMAIL_DISPATCH'] &&
+        data.sentBy is string && data.sentBy.size() >= 3 && data.sentBy.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    // 4. Connection Validation Probe
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow write: if false;
+    }
+
+    // 5. Company Profiles & Subcollections
+    match /companies/{companyCode} {
+      allow get: if isVerifiedUser() && isValidId(companyCode);
+      allow list: if isSuperAdminEmail();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(companyCode) &&
+        isValidCompanyProfile(incoming(), companyCode) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(companyCode) &&
+        isValidCompanyProfile(incoming(), companyCode) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().companyCode == existing().companyCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSuperAdminEmail() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyName', 'plantLocation', 'plan', 'status', 'expiresAt',
+            'maxMachines', 'maxUsers', 'maxStoreItems', 'updatedAt'
+          ])) ||
+          (isCompanyAdmin(companyCode) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyName', 'plantLocation', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isSuperAdminEmail() && isValidId(companyCode);
+
+      match /members/{uid} {
+        allow get: if isVerifiedUser() && isValidId(companyCode) && isValidId(uid) &&
+          (request.auth.uid == uid || resource == null || isActiveCompanyMember(companyCode) || isSuperAdminEmail());
+
+        allow list: if isVerifiedUser() &&
+          (isSuperAdminEmail() || resource.data.uid == request.auth.uid);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(companyCode) &&
+          isValidId(uid) &&
+          isValidPlantMember(incoming(), companyCode, uid) &&
+          incoming().uid == request.auth.uid &&
+          incoming().status == 'Active' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/companies/$(companyCode));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(companyCode) &&
+          isValidId(uid) &&
+          isValidPlantMember(incoming(), companyCode, uid) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().companyCode == existing().companyCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (isSuperAdminEmail() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'role', 'departmentId', 'shift', 'rlsPolicyLevel', 'status', 'companyName', 'updatedAt'
+            ])) ||
+            (isCompanyAdmin(companyCode) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'departmentId', 'shift', 'rlsPolicyLevel', 'updatedAt'
+            ])) ||
+            (request.auth.uid == uid && isActiveCompanyMember(companyCode) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'role', 'departmentId', 'phone', 'shift', 'rlsPolicyLevel', 'companyName', 'updatedAt'
+            ]))
+          );
+
+        allow delete: if isSuperAdminEmail() && isValidId(companyCode) && isValidId(uid);
+      }
+
+      match /workspace/{docId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(companyCode) &&
+          isValidId(docId) &&
+          (isActiveCompanyMember(companyCode) || isSuperAdminEmail());
+
+        allow list: if isSuperAdminEmail();
+
+        allow create: if isVerifiedUser() &&
+          isValidId(companyCode) &&
+          isValidId(docId) &&
+          docId == 'state' &&
+          isValidCompanyWorkspace(incoming(), companyCode) &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isSuperAdminEmail() ||
+            (
+              existsAfter(/databases/$(database)/documents/companies/$(companyCode)/members/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/companies/$(companyCode)/members/$(request.auth.uid)).data.status == 'Active'
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(companyCode) &&
+          isValidId(docId) &&
+          docId == 'state' &&
+          isValidCompanyWorkspace(incoming(), companyCode) &&
+          incoming().companyCode == existing().companyCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isActiveCompanyMember(companyCode) || isSuperAdminEmail()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'updatedByUid', 'departments', 'users', 'sections', 'machines',
+            'components', 'spareParts', 'breakdownLogs', 'dailyMaintenance',
+            'preventiveSchedules', 'machineHistory', 'complaints', 'spareStock',
+            'stockIssues', 'stockReceives', 'lowStockAlerts', 'requisitions',
+            'approvals', 'purchaseHistory', 'activityLogs', 'documents', 'updatedAt'
+          ]);
+
+        allow delete: if isSuperAdminEmail() && isValidId(companyCode) && isValidId(docId);
+      }
+    }
+
+    // Collection-group list support strictly restricted to Super Admin
+    match /{path=**}/members/{uid} {
+      allow list: if isSuperAdminEmail();
+    }
+
+    match /{path=**}/workspace/{docId} {
+      allow list: if isSuperAdminEmail();
+    }
+
+    // 6. Update Requests
+    match /updateRequests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId) &&
+        (isSuperAdminEmail() || resource == null || existing().senderUid == request.auth.uid || isActiveCompanyMember(existing().companyCode));
+
+      allow list: if isVerifiedUser() &&
+        (isSuperAdminEmail() || resource.data.senderUid == request.auth.uid);
+
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidUpdateRequest(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().status == 'Pending Review' &&
+        incoming().superAdminReply == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidUpdateRequest(incoming()) &&
+        isSuperAdminEmail() &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().companyCode == existing().companyCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'superAdminReply', 'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdminEmail() && isValidId(requestId);
+    }
+
+    // 7. Global Announcements
+    match /announcements/{announcementId} {
+      allow get: if isVerifiedUser() && isValidId(announcementId) &&
+        (resource == null || existing().active == true || isSuperAdminEmail());
+
+      allow list: if isVerifiedUser() &&
+        (isSuperAdminEmail() || resource.data.active == true);
+
+      allow create: if isSuperAdminEmail() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdminEmail() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'message', 'severity', 'targetCompanyCode', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdminEmail() && isValidId(announcementId);
+    }
+
+    // 8. Email Broadcast Audit Logs (Super Admin Only - PII)
+    match /emailBroadcasts/{broadcastId} {
+      allow get: if isSuperAdminEmail() && isValidId(broadcastId);
+      allow list: if isSuperAdminEmail();
+
+      allow create: if isSuperAdminEmail() &&
+        isValidId(broadcastId) &&
+        isValidEmailBroadcast(incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isSuperAdminEmail() && isValidId(broadcastId);
+    }
+  }
+}

@@ -24,6 +24,7 @@ export interface GmailAccountSession {
 
 const WORKSPACE_STORAGE_KEY = 'cmms_workspace_profile_v1';
 const SAVED_COMPANIES_STORAGE_KEY = 'cmms_saved_companies_v1';
+const COMPANY_LOGGED_OUT_KEY = 'cmms_company_logged_out_v1';
 const CUSTOM_DOMAIN_SESSION_KEY = 'cmms_custom_domain_session_v1';
 const KNOWN_GMAIL_ACCOUNTS_KEY = 'cmms_known_gmail_accounts_v1';
 
@@ -33,7 +34,8 @@ export function formatCompanyCode(rawNameOrCode: string): string {
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
+    .replace(/^-|-$/g, '')
+    .slice(0, 128);
   return cleaned;
 }
 
@@ -77,6 +79,13 @@ function loadSavedCompanies(): CompanyWorkspaceProfile[] {
 
 function loadInitialWorkspaceProfile(): CompanyWorkspaceProfile {
   purgeRetiredLocalStorageCompanies();
+  try {
+    if (localStorage.getItem(COMPANY_LOGGED_OUT_KEY) === '1') {
+      return DEFAULT_WORKSPACE_PROFILE;
+    }
+  } catch {
+    // ignore
+  }
   const validSaved = loadSavedCompanies();
   try {
     const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
@@ -162,6 +171,7 @@ function createSyntheticUser(email: string): User {
 interface AuthContextValue {
   user: User | null;
   idToken: string | null;
+  isFirebaseAuthenticated: boolean;
   loading: boolean;
   authError: string | null;
   knownGmailAccounts: GmailAccountSession[];
@@ -172,12 +182,13 @@ interface AuthContextValue {
   signInWithGoogleAccountSelector: (
     loginHintEmail?: string,
     profileOverride?: Partial<CompanyWorkspaceProfile>
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   signInDirectWithGmail: (
     email: string,
     profileOverride?: Partial<CompanyWorkspaceProfile>
   ) => Promise<void>;
-  switchGmailAccount: (emailHint?: string) => Promise<void>;
+  switchGmailAccount: (emailHint?: string) => Promise<boolean>;
+  logoutCompany: () => void;
   logout: () => Promise<void>;
   authedFetch: (url: string, options?: RequestInit) => Promise<Response>;
 }
@@ -195,10 +206,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [workspaceProfile, setWorkspaceProfile] = useState<CompanyWorkspaceProfile>(
     loadInitialWorkspaceProfile
   );
+  const workspaceProfileRef = useRef<CompanyWorkspaceProfile>(workspaceProfile);
+  workspaceProfileRef.current = workspaceProfile;
   const [savedCompanies, setSavedCompanies] = useState<CompanyWorkspaceProfile[]>(
     loadSavedCompanies
   );
   const forceProfileSyncRef = useRef<boolean>(false);
+
+  const isFirebaseAuthenticated = Boolean(
+    auth.currentUser &&
+      user &&
+      auth.currentUser.uid === user.uid &&
+      !String(user.uid).startsWith('domain-uid-')
+  );
 
   const registerKnownGmail = useCallback(
     (email: string, displayName: string, photoURL?: string | null, source?: string) => {
@@ -227,46 +247,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateWorkspaceProfile = useCallback(
     (updates: Partial<CompanyWorkspaceProfile>): CompanyWorkspaceProfile => {
-      let nextProfile: CompanyWorkspaceProfile = DEFAULT_WORKSPACE_PROFILE;
-      setWorkspaceProfile((prev) => {
-        const mergedName =
-          updates.companyName !== undefined ? updates.companyName.trim() : prev.companyName;
-        const mergedCode =
-          updates.companyCode !== undefined
-            ? formatCompanyCode(updates.companyCode)
-            : updates.companyName !== undefined
-            ? formatCompanyCode(updates.companyName)
-            : prev.companyCode;
-        nextProfile = {
-          companyName: mergedName || mergedCode,
-          companyCode: mergedCode,
-          selectedRole: updates.selectedRole || prev.selectedRole || PLANT_ROLES[0],
-          selectedShift: normalizeShiftLabel(updates.selectedShift || prev.selectedShift),
-        };
-        if (nextProfile.companyCode && !isRetiredOrDeletedCompany(nextProfile.companyCode, nextProfile.companyName)) {
-          unmarkDeletedCompanyCode(nextProfile.companyCode);
+      const prev = workspaceProfileRef.current;
+      const mergedName =
+        updates.companyName !== undefined ? updates.companyName.trim() : prev.companyName;
+      const mergedCode =
+        updates.companyCode !== undefined
+          ? formatCompanyCode(updates.companyCode)
+          : updates.companyName !== undefined
+          ? formatCompanyCode(updates.companyName)
+          : prev.companyCode;
+      const nextProfile: CompanyWorkspaceProfile = {
+        companyName: mergedName || mergedCode,
+        companyCode: mergedCode,
+        selectedRole: updates.selectedRole || prev.selectedRole || PLANT_ROLES[0],
+        selectedShift: normalizeShiftLabel(updates.selectedShift || prev.selectedShift),
+      };
+
+      workspaceProfileRef.current = nextProfile;
+
+      if (
+        nextProfile.companyCode &&
+        !isRetiredOrDeletedCompany(nextProfile.companyCode, nextProfile.companyName)
+      ) {
+        unmarkDeletedCompanyCode(nextProfile.companyCode);
+        try {
+          localStorage.removeItem(COMPANY_LOGGED_OUT_KEY);
+          localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(nextProfile));
+        } catch {
+          // ignore
+        }
+        setSavedCompanies((prevList) => {
+          const filtered = prevList.filter(
+            (c) =>
+              c.companyCode !== nextProfile.companyCode &&
+              !isRetiredOrDeletedCompany(c.companyCode, c.companyName)
+          );
+          const updatedList = [nextProfile, ...filtered].slice(0, 12);
           try {
-            localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(nextProfile));
+            localStorage.setItem(SAVED_COMPANIES_STORAGE_KEY, JSON.stringify(updatedList));
           } catch {
             // ignore
           }
-          setSavedCompanies((prevList) => {
-            const filtered = prevList.filter(
-              (c) =>
-                c.companyCode !== nextProfile.companyCode &&
-                !isRetiredOrDeletedCompany(c.companyCode, c.companyName)
-            );
-            const updatedList = [nextProfile, ...filtered].slice(0, 12);
-            try {
-              localStorage.setItem(SAVED_COMPANIES_STORAGE_KEY, JSON.stringify(updatedList));
-            } catch {
-              // ignore
-            }
-            return updatedList;
-          });
-        }
-        return nextProfile;
-      });
+          return updatedList;
+        });
+      }
+
+      setWorkspaceProfile(nextProfile);
       return nextProfile;
     },
     []
@@ -286,6 +312,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setWorkspaceProfile((curr) => {
         if (curr.companyCode === code) {
           const fallback = updatedList[0] || DEFAULT_WORKSPACE_PROFILE;
+          workspaceProfileRef.current = fallback;
           try {
             if (fallback.companyCode) {
               localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(fallback));
@@ -389,11 +416,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const signInWithGoogleAccountSelector = useCallback(
-    async (loginHintEmail?: string, profileOverride?: Partial<CompanyWorkspaceProfile>) => {
+    async (
+      loginHintEmail?: string,
+      profileOverride?: Partial<CompanyWorkspaceProfile>
+    ): Promise<boolean> => {
       setAuthError(null);
-      if (profileOverride) {
-        updateWorkspaceProfile(profileOverride);
-      }
       forceProfileSyncRef.current = true;
       try {
         const customParams: Record<string, string> = {
@@ -404,50 +431,65 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         googleAuthProvider.setCustomParameters(customParams);
         const cred = await signInWithPopup(auth, googleAuthProvider);
+        try {
+          localStorage.removeItem(CUSTOM_DOMAIN_SESSION_KEY);
+        } catch {
+          // ignore
+        }
         const token = await cred.user.getIdToken();
         setIdToken(token);
+        setUser(cred.user);
+        if (!cred.user.emailVerified) {
+          setAuthError('Your Google account email is not verified. Verified Gmail is required for Cloud Firestore writes.');
+          return false;
+        }
+        if (profileOverride) {
+          updateWorkspaceProfile(profileOverride);
+        }
+        return true;
       } catch (err: any) {
         console.error('Google Sign-In error:', err);
         const code = err?.code || '';
         const msg = err?.message || '';
 
-        // Automatic fallback on custom domains (like https://maintex.ai.studio/) where Firebase Popup is not yet allowlisted
-        const isCustomDomainOrPopupIssue =
-          code === 'auth/unauthorized-domain' ||
-          code === 'auth/operation-not-supported-in-this-environment' ||
-          code === 'auth/popup-blocked' ||
-          msg.includes('unauthorized-domain');
-
-        if (isCustomDomainOrPopupIssue && loginHintEmail && loginHintEmail.includes('@')) {
-          activateCustomDomainSession(loginHintEmail);
-          return;
-        }
-
         if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
           setAuthError(
-            `নতুন ডোমেইন (${window.location.hostname}) এখনো Firebase Authorized Domains তালিকায় যুক্ত করা হয়নি। নিচে আপনার Gmail ঠিকানা লিখে "Use Gmail / Direct Login" বাটনে ক্লিক করলেই সরাসরি লগইন হয়ে যাবে!`
+            `ডোমেইন (${window.location.hostname}) Firebase Authorized Domains তালিকায় যুক্ত নেই। Cloud Firestore সিঙ্ক চালু করতে Firebase Console > Authentication > Settings > Authorized domains-এ এই ডোমেইনটি যোগ করুন, অথবা অনুমোদিত ডোমেইন থেকে Google দিয়ে Sign In করুন।`
           );
-          return;
+          return false;
+        }
+
+        if (code === 'auth/popup-closed-by-user') {
+          setAuthError('Google Sign-In পপ-আপটি বন্ধ করা হয়েছে। Cloud Firestore-এ ডাটা সেভ করতে আবার Sign In with Gmail বাটনে ক্লিক করুন।');
+          return false;
         }
 
         setAuthError(
-          'Google পপ-আপ ব্লক হয়েছে বা বন্ধ করা হয়েছে। নিচে আপনার Gmail ঠিকানা লিখে "Use Gmail / Direct Login" বাটনে ক্লিক করে সরাসরি লগইন করুন।'
+          `Google Sign-In ব্যর্থ হয়েছে (${code || msg || 'popup blocked'})। অনুগ্রহ করে ব্রাউজারের popup allow করে আবার "Sign In with Gmail" চেষ্টা করুন।`
         );
+        return false;
       }
     },
-    [activateCustomDomainSession, updateWorkspaceProfile]
+    [updateWorkspaceProfile]
   );
 
   const switchGmailAccount = useCallback(
-    async (emailHint?: string) => {
-      if (emailHint && emailHint.includes('@')) {
-        activateCustomDomainSession(emailHint);
-        return;
-      }
-      await signInWithGoogleAccountSelector(emailHint);
+    async (emailHint?: string): Promise<boolean> => {
+      return await signInWithGoogleAccountSelector(emailHint);
     },
-    [activateCustomDomainSession, signInWithGoogleAccountSelector]
+    [signInWithGoogleAccountSelector]
   );
+
+  const logoutCompany = useCallback(() => {
+    try {
+      localStorage.setItem(COMPANY_LOGGED_OUT_KEY, '1');
+      localStorage.removeItem(WORKSPACE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    workspaceProfileRef.current = DEFAULT_WORKSPACE_PROFILE;
+    setWorkspaceProfile(DEFAULT_WORKSPACE_PROFILE);
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -514,6 +556,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         idToken,
+        isFirebaseAuthenticated,
         loading,
         authError,
         knownGmailAccounts,
@@ -524,6 +567,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signInWithGoogleAccountSelector,
         signInDirectWithGmail,
         switchGmailAccount,
+        logoutCompany,
         logout,
         authedFetch,
       }}

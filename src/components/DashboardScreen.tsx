@@ -1,912 +1,1585 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  ArchiveX,
   ArrowRight,
-  Boxes,
+  ArrowUp,
   CheckCircle2,
-  ClipboardList,
-  Cpu,
-  Flame,
-  Folder,
-  FolderOpen,
-  Gauge,
-  LayoutDashboard,
-  Package,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  Users,
+  Clock,
+  MinusCircle,
+  PackageMinus,
+  Pencil,
+  Plus,
   Wrench,
   X,
 } from 'lucide-react';
-import { NavSectionId, PlantStateData } from '../types.ts';
 import {
-  BreadcrumbBar,
-  CollapsibleFormSection,
-  EmptyState,
-  FolderCard,
-  PageHeader,
-  StatusBadge,
-} from './ui/CmmsPrimitives.tsx';
+  AssetType,
+  NavSectionId,
+  PlantStateData,
+  PreventiveSchedule,
+  RunningHourPmStatus,
+  computeRunningHourPmStatus,
+  getEffectiveMachineRunningHours,
+  sanitizeAssetType,
+} from '../types.ts';
+import { AppLanguage } from '../lib/onboardingI18n.ts';
+import { DASHBOARD_COPY } from '../lib/dashboardI18n.ts';
 
 interface DashboardScreenProps {
   data: PlantStateData;
+  language: AppLanguage;
   companyName?: string;
   companyCode?: string;
   onNavigate: (section: NavSectionId) => void;
-  onOpenSectionFolder?: (sectionId: number) => void;
   onOpenMachineFolder?: (machineId: number) => void;
+  onCreatePreventiveSchedule?: (payload: any) => Promise<void>;
+  onUpdatePreventiveSchedule?: (id: number, payload: any) => Promise<void>;
 }
 
-const WORKFLOW_STAGES = [
-  { key: 'New', step: '01', label: 'New' },
-  { key: 'Assigned', step: '02', label: 'Assigned' },
-  { key: 'Work Progress', step: '03', label: 'Work Progress' },
-  { key: 'Production Verification', step: '04', label: 'Verification' },
-] as const;
+type AttentionCategory = 'overdue' | 'due_soon' | 'breakdown' | 'low_stock' | 'discontinued';
+
+interface AttentionRow {
+  id: string;
+  category: AttentionCategory;
+  assetCode: string;
+  assetName: string;
+  item: string;
+  statusLabel: string;
+  hoursRemaining: number | null;
+  assignedTo: string;
+  actionLabel: string;
+  onAction: () => void;
+  severityOrder: number;
+}
+
+interface CounterEval {
+  schedule: PreventiveSchedule;
+  machineName: string;
+  machineCode: string;
+  assetType: AssetType;
+  pmStatus: RunningHourPmStatus;
+  consumedPct: number;
+}
+
+function formatSignedHours(hours: number, decimals: number = 1): string {
+  const fixed = Math.abs(hours).toLocaleString(undefined, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return hours < 0 ? `-${fixed}` : fixed;
+}
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   data,
-  companyName,
-  companyCode,
+  language,
   onNavigate,
-  onOpenSectionFolder,
   onOpenMachineFolder,
+  onCreatePreventiveSchedule,
+  onUpdatePreventiveSchedule,
 }) => {
-  const [fleetSearch, setFleetSearch] = useState('');
-  const [fleetStatusFilter, setFleetStatusFilter] = useState<string>('ALL');
-
-  const openBreakdowns = data.breakdownLogs.filter(
-    (b) => b.status !== 'Resolved' && b.status !== 'Closed'
+  const copy = DASHBOARD_COPY[language];
+  const [attentionFilter, setAttentionFilter] = useState<'all' | 'overdue' | 'due_soon' | 'parts'>(
+    'all'
   );
-  const criticalBreakdownsCount = openBreakdowns.filter((b) => b.severity === 'Critical').length;
-  const activeLowStock = data.lowStockAlerts.filter((a) => a.alertStatus !== 'Resolved');
-  const pendingRequisitions = data.requisitions.filter(
-    (r) => r.status === 'Pending Approval' || r.status === 'Pending'
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [counterModalOpen, setCounterModalOpen] = useState(false);
+  const [editingCounterId, setEditingCounterId] = useState<number | null>(null);
+  const [counterTitle, setCounterTitle] = useState('');
+  const [counterMachineId, setCounterMachineId] = useState<number>(0);
+  const [counterIntervalHr, setCounterIntervalHr] = useState<string>('2000');
+  const [counterDueTimeHr, setCounterDueTimeHr] = useState<string>('2000');
+  const [dueTimeTouched, setDueTimeTouched] = useState(false);
+  const [counterModalError, setCounterModalError] = useState<string | null>(null);
+  const [savingCounter, setSavingCounter] = useState(false);
+
+  const hasAnyRunningMachine = useMemo(
+    () => data.machines.some((m) => m.status === 'Running' && m.lastStartedAt),
+    [data.machines]
   );
-  const activePOsCount = data.purchaseHistory.filter(
-    (p) => p.deliveryStatus !== 'Delivered'
-  ).length;
 
-  const totalMachinesCount = Math.max(data.machines.length, 1);
-  const onlineMachinesCount = data.machines.filter(
-    (m) => m.status === 'Running' || m.status === 'Working'
-  ).length;
-  const avgHealth =
-    data.machines.length > 0
-      ? Math.round(data.machines.reduce((acc, m) => acc + m.healthScore, 0) / data.machines.length)
-      : 100;
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (!hasAnyRunningMachine) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyRunningMachine]);
 
-  const filteredFleet = useMemo(() => {
-    const q = fleetSearch.trim().toLowerCase();
-    return data.machines.filter((m) => {
-      const matchesStatus =
-        fleetStatusFilter === 'ALL' ||
-        m.status === fleetStatusFilter ||
-        (fleetStatusFilter === 'Running' && (m.status === 'Running' || m.status === 'Working'));
-      const matchesSearch =
-        !q ||
-        m.name.toLowerCase().includes(q) ||
-        m.code.toLowerCase().includes(q) ||
-        m.manufacturer.toLowerCase().includes(q) ||
-        m.modelNumber.toLowerCase().includes(q);
-      return matchesStatus && matchesSearch;
+  useEffect(() => {
+    if (!counterModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingCounter) {
+        setCounterModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [counterModalOpen, savingCounter]);
+
+  const machineMap = useMemo(() => {
+    const map = new Map<number, (typeof data.machines)[number]>();
+    for (const m of data.machines) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [data.machines]);
+
+  const partMap = useMemo(() => {
+    const map = new Map<number, (typeof data.spareParts)[number]>();
+    for (const p of data.spareParts) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [data.spareParts]);
+
+  // Evaluate all preventive maintenance counters
+  const evaluatedCounters: CounterEval[] = useMemo(() => {
+    return data.preventiveSchedules.map((pm) => {
+      const machine = machineMap.get(pm.machineId);
+      const effectiveHr = machine ? getEffectiveMachineRunningHours(machine, nowMs) : 0;
+      const pmStatus = computeRunningHourPmStatus(pm, effectiveHr);
+      const interval = pmStatus.intervalHours || 2000;
+      const rawConsumed = ((interval - pmStatus.remainingHours) / interval) * 100;
+      const consumedPct =
+        pmStatus.state === 'overdue'
+          ? 100
+          : Math.min(100, Math.max(4, Math.round(rawConsumed * 10) / 10));
+
+      return {
+        schedule: pm,
+        machineName: machine?.name || `Machine #${pm.machineId}`,
+        machineCode: machine?.code || `MCH-${pm.machineId}`,
+        assetType: sanitizeAssetType(machine?.assetType),
+        pmStatus,
+        consumedPct,
+      };
     });
-  }, [data.machines, fleetSearch, fleetStatusFilter]);
+  }, [data.preventiveSchedules, machineMap, nowMs]);
 
-  const getMachineName = (id: number) =>
-    data.machines.find((m) => m.id === id)?.name || `Machine #${id}`;
-  const getMachineCode = (id: number) =>
-    data.machines.find((m) => m.id === id)?.code || `MCH-${id}`;
-  const getSectionName = (id: number) =>
-    data.sections.find((s) => s.id === id)?.name || `Section #${id}`;
-  const getPartName = (id: number) =>
-    data.spareParts.find((p) => p.id === id)?.name || `Part #${id}`;
-  const getPartNumber = (id: number) =>
-    data.spareParts.find((p) => p.id === id)?.partNumber || `SP-${id}`;
+  // Sort all user-defined counters by urgency (negative overdue hours first, then ascending remaining hours)
+  const sortedCounters = useMemo(() => {
+    return [...evaluatedCounters].sort(
+      (a, b) => a.pmStatus.remainingHours - b.pmStatus.remainingHours
+    );
+  }, [evaluatedCounters]);
 
-  const ringRadius = 18;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCircumference - (avgHealth / 100) * ringCircumference;
+  const openAddCounterModal = () => {
+    const firstMachineId = data.machines[0]?.id || 0;
+    setEditingCounterId(null);
+    setCounterMachineId(firstMachineId);
+    setCounterTitle('');
+    setCounterIntervalHr('500');
+    setCounterDueTimeHr('500');
+    setDueTimeTouched(false);
+    setCounterModalError(null);
+    setCounterModalOpen(true);
+  };
+
+  const openEditCounterModal = (evalItem: CounterEval) => {
+    setEditingCounterId(evalItem.schedule.id);
+    setCounterMachineId(evalItem.schedule.machineId);
+    setCounterTitle(evalItem.schedule.title);
+    setCounterIntervalHr(String(evalItem.pmStatus.intervalHours));
+    setCounterDueTimeHr(String(Math.round(evalItem.pmStatus.remainingHours * 10) / 10));
+    setDueTimeTouched(true);
+    setCounterModalError(null);
+    setCounterModalOpen(true);
+  };
+
+  const handleSaveCounterModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCounterModalError(null);
+    const trimmedTitle = counterTitle.trim();
+    if (!trimmedTitle) {
+      setCounterModalError(copy.countdown.emptyNameError);
+      return;
+    }
+    const parsedInterval = Number(counterIntervalHr);
+    if (!Number.isFinite(parsedInterval) || parsedInterval <= 0) {
+      setCounterModalError(copy.countdown.invalidIntervalError);
+      return;
+    }
+    const parsedDueTime = Number(counterDueTimeHr);
+    if (counterDueTimeHr.trim() === '' || !Number.isFinite(parsedDueTime)) {
+      setCounterModalError(copy.countdown.invalidDueTimeError);
+      return;
+    }
+    const targetMachineId = counterMachineId || data.machines[0]?.id || 0;
+    if (!targetMachineId) {
+      setCounterModalError(copy.countdown.noMachineError);
+      return;
+    }
+
+    setSavingCounter(true);
+    try {
+      if (editingCounterId && onUpdatePreventiveSchedule) {
+        await onUpdatePreventiveSchedule(editingCounterId, {
+          title: trimmedTitle,
+          machineId: targetMachineId,
+          intervalHours: parsedInterval,
+          remainingHours: parsedDueTime,
+          frequency: `Every ${parsedInterval} hr`,
+        });
+      } else if (!editingCounterId && onCreatePreventiveSchedule) {
+        const existingForMachine = data.preventiveSchedules.filter(
+          (p) => p.machineId === targetMachineId
+        );
+        const nextNum =
+          Math.max(
+            existingForMachine.length,
+            existingForMachine.reduce((mx, p) => Math.max(mx, Number(p.counterNumber) || 0), 0)
+          ) + 1;
+        await onCreatePreventiveSchedule({
+          counterNumber: nextNum,
+          scheduleCode: `Counter ${nextNum}`,
+          machineId: targetMachineId,
+          title: trimmedTitle,
+          intervalHours: parsedInterval,
+          remainingHours: parsedDueTime,
+          frequency: `Every ${parsedInterval} hr`,
+          estimatedHours: 4,
+        });
+      }
+      setCounterModalOpen(false);
+      setEditingCounterId(null);
+    } catch (err: any) {
+      setCounterModalError(err?.message || 'Failed to save counter.');
+    } finally {
+      setSavingCounter(false);
+    }
+  };
+
+  // KPI metrics
+  const runningMachinesCount = useMemo(
+    () => data.machines.filter((m) => m.status === 'Running' || m.status === 'Working').length,
+    [data.machines]
+  );
+
+  const dueWithin50hList = useMemo(
+    () => evaluatedCounters.filter((c) => c.pmStatus.state === 'due_soon'),
+    [evaluatedCounters]
+  );
+
+  const overdueCountersList = useMemo(
+    () => evaluatedCounters.filter((c) => c.pmStatus.state === 'overdue'),
+    [evaluatedCounters]
+  );
+
+  const openBreakdowns = useMemo(
+    () =>
+      data.breakdownLogs.filter(
+        (b) => b.status !== 'Resolved' && b.status !== 'Closed'
+      ),
+    [data.breakdownLogs]
+  );
+
+  const overdueTasksCount = overdueCountersList.length + openBreakdowns.length;
+
+  const discontinuedParts = useMemo(
+    () => data.spareParts.filter((p) => p.lifecycleStatus === 'Discontinued'),
+    [data.spareParts]
+  );
+
+  const activeLowStock = useMemo(
+    () => data.lowStockAlerts.filter((a) => a.alertStatus !== 'Resolved'),
+    [data.lowStockAlerts]
+  );
+
+  // Build Attention Required table rows
+  const attentionRows: AttentionRow[] = useMemo(() => {
+    const rows: AttentionRow[] = [];
+
+    for (const c of overdueCountersList) {
+      rows.push({
+        id: `pm-overdue-${c.schedule.id}`,
+        category: 'overdue',
+        assetCode: c.machineCode,
+        assetName: c.machineName,
+        item: c.schedule.title,
+        statusLabel: copy.attentionTable.statuses.overdue,
+        hoursRemaining: c.pmStatus.remainingHours,
+        assignedTo: c.schedule.assignedEngineer || copy.attentionTable.unassigned,
+        actionLabel: copy.attentionTable.actions.logPm,
+        onAction: () => onNavigate('alerts'),
+        severityOrder: 0,
+      });
+    }
+
+    for (const bd of openBreakdowns) {
+      const m = machineMap.get(bd.machineId);
+      rows.push({
+        id: `bd-${bd.id}`,
+        category: 'breakdown',
+        assetCode: m?.code || `MCH-${bd.machineId}`,
+        assetName: m?.name || `Machine #${bd.machineId}`,
+        item: `${bd.ticketCode} · ${bd.failureMode}`,
+        statusLabel: copy.attentionTable.statuses.breakdown,
+        hoursRemaining: null,
+        assignedTo: bd.assignedTechnician || copy.attentionTable.unassigned,
+        actionLabel: copy.attentionTable.actions.resolve,
+        onAction: () => onNavigate('alerts'),
+        severityOrder: 1,
+      });
+    }
+
+    for (const c of dueWithin50hList) {
+      rows.push({
+        id: `pm-due-${c.schedule.id}`,
+        category: 'due_soon',
+        assetCode: c.machineCode,
+        assetName: c.machineName,
+        item: c.schedule.title,
+        statusLabel: copy.attentionTable.statuses.dueSoon,
+        hoursRemaining: c.pmStatus.remainingHours,
+        assignedTo: c.schedule.assignedEngineer || copy.attentionTable.unassigned,
+        actionLabel: copy.attentionTable.actions.logPm,
+        onAction: () => onNavigate('alerts'),
+        severityOrder: 2,
+      });
+    }
+
+    for (const al of activeLowStock) {
+      const part = partMap.get(al.sparePartId);
+      const m = part?.machineId ? machineMap.get(part.machineId) : undefined;
+      rows.push({
+        id: `stock-${al.id}`,
+        category: 'low_stock',
+        assetCode: part?.partNumber || `SP-${al.sparePartId}`,
+        assetName: m?.name || copy.attentionTable.plantStore,
+        item: `${part?.name || `Part #${al.sparePartId}`} (${al.currentQty}/${al.thresholdQty})`,
+        statusLabel: copy.attentionTable.statuses.lowStock,
+        hoursRemaining: null,
+        assignedTo: copy.attentionTable.plantStore,
+        actionLabel: copy.attentionTable.actions.restock,
+        onAction: () => onNavigate('store'),
+        severityOrder: 3,
+      });
+    }
+
+    for (const part of discontinuedParts) {
+      const m = part.machineId ? machineMap.get(part.machineId) : undefined;
+      rows.push({
+        id: `disc-${part.id}`,
+        category: 'discontinued',
+        assetCode: part.partNumber,
+        assetName: m?.name || copy.attentionTable.plantStore,
+        item: part.replacementPartNumber
+          ? `${part.name} -> ${part.replacementPartNumber}`
+          : part.name,
+        statusLabel: copy.attentionTable.statuses.discontinued,
+        hoursRemaining: null,
+        assignedTo: copy.attentionTable.plantStore,
+        actionLabel: copy.attentionTable.actions.replace,
+        onAction: () => onNavigate('store'),
+        severityOrder: 4,
+      });
+    }
+
+    return rows.sort((a, b) => {
+      if (a.severityOrder !== b.severityOrder) return a.severityOrder - b.severityOrder;
+      if (a.hoursRemaining !== null && b.hoursRemaining !== null) {
+        return a.hoursRemaining - b.hoursRemaining;
+      }
+      return a.id.localeCompare(b.id);
+    });
+  }, [
+    overdueCountersList,
+    openBreakdowns,
+    dueWithin50hList,
+    activeLowStock,
+    discontinuedParts,
+    machineMap,
+    partMap,
+    copy,
+    onNavigate,
+  ]);
+
+  const filteredAttentionRows = useMemo(() => {
+    if (attentionFilter === 'all') return attentionRows;
+    if (attentionFilter === 'overdue') {
+      return attentionRows.filter((r) => r.category === 'overdue' || r.category === 'breakdown');
+    }
+    if (attentionFilter === 'due_soon') {
+      return attentionRows.filter((r) => r.category === 'due_soon');
+    }
+    return attentionRows.filter(
+      (r) => r.category === 'low_stock' || r.category === 'discontinued'
+    );
+  }, [attentionRows, attentionFilter]);
 
   return (
-    <div className="space-y-6">
-      <BreadcrumbBar
-        companyLabel={companyName || companyCode || 'Workspace'}
-        segments={[{ id: 'dashboard', label: 'Dashboard Overview' }]}
-        rightSlot={
-          <span className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
-            {data.sections.length} Sections &middot; {data.machines.length} Machines
-          </span>
-        }
-      />
-
-      <PageHeader
-        title="Plant Operations Overview"
-        description="Navigate plant folders below or monitor live equipment health, breakdowns, store stock, and workflow stages."
-        icon={<LayoutDashboard className="w-5 h-5" />}
-        actions={
-          <>
-            <button
-              type="button"
-              onClick={() => onNavigate('assets')}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] min-h-[40px] cursor-pointer"
-            >
-              <FolderOpen className="w-4 h-4 text-[var(--accent-color)]" />
-              <span>Asset Folders</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('maintenance')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
-            >
-              <Wrench className="w-4 h-4" />
-              <span>Maintenance Console</span>
-            </button>
-          </>
-        }
-      />
-
-      {/* 1. KPI Summary Grid (Collapsible) */}
-      <CollapsibleFormSection
-        title="Operational KPI Summary"
-        subtitle="Core operational metrics: open breakdowns, low stock, requisitions & health index"
-        defaultOpen={true}
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {/* Card 1: Open Breakdowns */}
-          <button
-            type="button"
-            onClick={() => onNavigate('maintenance')}
-            className="text-left cmms-card p-5 hover:border-[var(--accent-color)] transition-colors flex flex-col justify-between gap-4 cursor-pointer"
-          >
-            <div className="flex items-center justify-between w-full">
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                Open Breakdowns
-              </span>
-              <div className="w-9 h-9 rounded-lg cmms-badge-critical flex items-center justify-center">
-                <Flame className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="flex items-baseline justify-between gap-2 w-full">
-              <span className="text-3xl leading-none font-bold font-mono-tech tabular-nums text-[var(--text-primary)]">
-                {openBreakdowns.length}
-              </span>
-              <StatusBadge tone={criticalBreakdownsCount > 0 ? 'critical' : 'neutral'}>
-                {criticalBreakdownsCount} Critical
-              </StatusBadge>
-            </div>
-
-            <div className="pt-3 border-t border-[var(--border-color)] flex items-center justify-between text-xs text-[var(--text-secondary)] w-full">
-              <span>Active downtime</span>
-              <span className="font-mono-tech font-semibold tabular-nums text-[var(--text-primary)]">
-                {openBreakdowns.reduce((sum, b) => sum + b.downtimeMinutes, 0)} min
-              </span>
-            </div>
-          </button>
-
-          {/* Card 2: Low Stock Items */}
-          <button
-            type="button"
-            onClick={() => onNavigate('store')}
-            className="text-left cmms-card p-5 hover:border-[var(--accent-color)] transition-colors flex flex-col justify-between gap-4 cursor-pointer"
-          >
-            <div className="flex items-center justify-between w-full">
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                Low Stock Alerts
-              </span>
-              <div className="w-9 h-9 rounded-lg cmms-badge-warning flex items-center justify-center">
-                <Package className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="flex items-baseline justify-between gap-2 w-full">
-              <span className="text-3xl leading-none font-bold font-mono-tech tabular-nums text-[var(--text-primary)]">
-                {activeLowStock.length}
-              </span>
-              <StatusBadge tone={activeLowStock.length > 0 ? 'warning' : 'success'}>
-                {activeLowStock.length > 0 ? 'Reorder Needed' : 'Stock Healthy'}
-              </StatusBadge>
-            </div>
-
-            <div className="pt-3 border-t border-[var(--border-color)] flex items-center justify-between text-xs text-[var(--text-secondary)] w-full">
-              <span>Cataloged SKUs</span>
-              <span className="font-mono-tech font-semibold tabular-nums text-[var(--text-primary)]">
-                {data.spareParts.length} Items
-              </span>
-            </div>
-          </button>
-
-          {/* Card 3: Pending Requisitions */}
-          <button
-            type="button"
-            onClick={() => onNavigate('procurement')}
-            className="text-left cmms-card p-5 hover:border-[var(--accent-color)] transition-colors flex flex-col justify-between gap-4 cursor-pointer"
-          >
-            <div className="flex items-center justify-between w-full">
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                Pending Requisitions
-              </span>
-              <div className="w-9 h-9 rounded-lg cmms-badge-info flex items-center justify-center">
-                <ClipboardList className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="flex items-baseline justify-between gap-2 w-full">
-              <span className="text-3xl leading-none font-bold font-mono-tech tabular-nums text-[var(--text-primary)]">
-                {pendingRequisitions.length}
-              </span>
-              <StatusBadge tone="info">{activePOsCount} Active POs</StatusBadge>
-            </div>
-
-            <div className="pt-3 border-t border-[var(--border-color)] flex items-center justify-between text-xs text-[var(--text-secondary)] w-full">
-              <span>Pending PR value</span>
-              <span className="font-mono-tech font-semibold tabular-nums text-[var(--text-primary)]">
-                $
-                {pendingRequisitions
-                  .reduce((sum, r) => sum + r.estimatedTotalCost, 0)
-                  .toLocaleString()}
-              </span>
-            </div>
-          </button>
-
-          {/* Card 4: Plant OEE & Health Index */}
+    <div className="space-y-4">
+      {/* =====================================================================
+          1. 4 KPI CARDS — 3-COL DESKTOP / 2-COL TABLET HORIZONTAL SPLIT
+          ===================================================================== */}
+      <section aria-label="Key plant metrics">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* KPI 1: Machines Running */}
           <button
             type="button"
             onClick={() => onNavigate('assets')}
-            className="text-left cmms-card p-5 hover:border-[var(--accent-color)] transition-colors flex flex-col justify-between gap-3 cursor-pointer"
+            className="text-left rounded-[6px] border px-3.5 py-3 sm:px-4 sm:py-3.5 transition-colors cursor-pointer flex items-stretch justify-between gap-3 hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+              boxShadow: 'none',
+            }}
           >
-            <div className="flex items-center justify-between w-full">
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                Fleet Health Index
-              </span>
-              <div className="relative w-10 h-10 flex items-center justify-center">
-                <svg className="w-10 h-10 -rotate-90" viewBox="0 0 44 44">
-                  <circle
-                    cx="22"
-                    cy="22"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="var(--border-color)"
-                    strokeWidth="4"
-                  />
-                  <circle
-                    cx="22"
-                    cy="22"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="#10B981"
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringOffset}
-                  />
-                </svg>
-                <Gauge className="w-4 h-4 text-emerald-600 dark:text-emerald-400 absolute" />
-              </div>
-            </div>
-
-            <div className="flex items-baseline justify-between gap-2 w-full">
-              <span className="text-3xl leading-none font-bold font-mono-tech tabular-nums text-[var(--text-primary)]">
-                {avgHealth}%
-              </span>
-              <StatusBadge tone="success">
-                {onlineMachinesCount}/{data.machines.length} Online
-              </StatusBadge>
-            </div>
-
-            <div className="space-y-1.5 w-full">
-              <div className="w-full h-1.5 bg-[var(--bg-secondary)] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-emerald-500 rounded-full transition-all duration-300"
-                  style={{ width: `${avgHealth}%` }}
+            <div className="min-w-0 flex-1 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Activity
+                  className="w-3.5 h-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: 'var(--ok)' }}
+                  aria-hidden="true"
                 />
+                <span
+                  className="font-semibold truncate"
+                  style={{ fontSize: 'var(--text-label)', color: 'var(--text-muted)' }}
+                >
+                  {copy.kpis.machinesRunning}
+                </span>
               </div>
-              <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                <span>Floor zones</span>
-                <span className="font-mono-tech font-semibold tabular-nums text-[var(--text-primary)]">
-                  {data.sections.length} Sections
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span
+                  className="counter font-bold"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 'var(--text-counter)',
+                    lineHeight: 1.05,
+                    color: 'var(--text)',
+                  }}
+                >
+                  {runningMachinesCount}
+                </span>
+                <span
+                  className="mono font-semibold truncate"
+                  style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                >
+                  / {data.machines.length}
                 </span>
               </div>
             </div>
+
+            <div className="shrink-0 flex flex-col items-end justify-between gap-1.5 text-right">
+              <span
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border font-semibold whitespace-nowrap"
+                style={{
+                  fontSize: '11px',
+                  borderColor:
+                    runningMachinesCount === data.machines.length && data.machines.length > 0
+                      ? 'var(--ok)'
+                      : 'var(--warning)',
+                  color:
+                    runningMachinesCount === data.machines.length && data.machines.length > 0
+                      ? 'var(--ok)'
+                      : 'var(--warning)',
+                  backgroundColor: 'var(--surface-elevated)',
+                }}
+              >
+                {runningMachinesCount === data.machines.length && data.machines.length > 0 ? (
+                  <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>
+                  {runningMachinesCount === data.machines.length && data.machines.length > 0
+                    ? copy.kpis.machinesRunningOk
+                    : copy.kpis.machinesRunningAttention}
+                </span>
+              </span>
+              <span
+                className="truncate max-w-[140px]"
+                style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+              >
+                {copy.kpis.machinesRunningOf}
+              </span>
+            </div>
+          </button>
+
+          {/* KPI 2: Due Within 50h */}
+          <button
+            type="button"
+            onClick={() => onNavigate('alerts')}
+            className="text-left rounded-[6px] border px-3.5 py-3 sm:px-4 sm:py-3.5 transition-colors cursor-pointer flex items-stretch justify-between gap-3 hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+              boxShadow: 'none',
+            }}
+          >
+            <div className="min-w-0 flex-1 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Clock
+                  className="w-3.5 h-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: dueWithin50hList.length > 0 ? 'var(--warning)' : 'var(--text-muted)' }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="font-semibold truncate"
+                  style={{ fontSize: 'var(--text-label)', color: 'var(--text-muted)' }}
+                >
+                  {copy.kpis.dueWithin50h}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span
+                  className="counter font-bold"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 'var(--text-counter)',
+                    lineHeight: 1.05,
+                    color: dueWithin50hList.length > 0 ? 'var(--warning)' : 'var(--text)',
+                  }}
+                >
+                  {dueWithin50hList.length}
+                </span>
+                <span
+                  className="mono font-semibold truncate"
+                  style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                >
+                  &le;50h
+                </span>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex flex-col items-end justify-between gap-1.5 text-right">
+              <span
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border font-semibold whitespace-nowrap"
+                style={{
+                  fontSize: '11px',
+                  borderColor: dueWithin50hList.length > 0 ? 'var(--warning)' : 'var(--ok)',
+                  color: dueWithin50hList.length > 0 ? 'var(--warning)' : 'var(--ok)',
+                  backgroundColor: 'var(--surface-elevated)',
+                }}
+              >
+                {dueWithin50hList.length > 0 ? (
+                  <Clock className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>
+                  {dueWithin50hList.length > 0
+                    ? copy.kpis.dueWithin50hBadge
+                    : copy.kpis.dueWithin50hClear}
+                </span>
+              </span>
+              <span
+                className="truncate max-w-[140px]"
+                style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+              >
+                {copy.kpis.dueWithin50hSub}
+              </span>
+            </div>
+          </button>
+
+          {/* KPI 3: Overdue Tasks */}
+          <button
+            type="button"
+            onClick={() => onNavigate('alerts')}
+            className="text-left rounded-[6px] border px-3.5 py-3 sm:px-4 sm:py-3.5 transition-colors cursor-pointer flex items-stretch justify-between gap-3 hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+              boxShadow: 'none',
+            }}
+          >
+            <div className="min-w-0 flex-1 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertTriangle
+                  className="w-3.5 h-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: overdueTasksCount > 0 ? 'var(--critical)' : 'var(--text-muted)' }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="font-semibold truncate"
+                  style={{ fontSize: 'var(--text-label)', color: 'var(--text-muted)' }}
+                >
+                  {copy.kpis.overdueTasks}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span
+                  className="counter font-bold"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 'var(--text-counter)',
+                    lineHeight: 1.05,
+                    color: overdueTasksCount > 0 ? 'var(--critical)' : 'var(--text)',
+                  }}
+                >
+                  {overdueTasksCount}
+                </span>
+                <span
+                  className="mono font-semibold truncate"
+                  style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                >
+                  {overdueCountersList.length}+{openBreakdowns.length}
+                </span>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex flex-col items-end justify-between gap-1.5 text-right">
+              <span
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border font-semibold whitespace-nowrap"
+                style={{
+                  fontSize: '11px',
+                  borderColor: overdueTasksCount > 0 ? 'var(--critical)' : 'var(--ok)',
+                  color: overdueTasksCount > 0 ? 'var(--critical)' : 'var(--ok)',
+                  backgroundColor: 'var(--surface-elevated)',
+                }}
+              >
+                {overdueTasksCount > 0 ? (
+                  <ArrowUp className="w-3 h-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>
+                  {overdueTasksCount > 0
+                    ? copy.kpis.overdueTasksCritical
+                    : copy.kpis.overdueTasksClear}
+                </span>
+              </span>
+              <span
+                className="truncate max-w-[140px]"
+                style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+              >
+                {copy.kpis.overdueTasksSub}
+              </span>
+            </div>
+          </button>
+
+          {/* KPI 4: Discontinued Parts */}
+          <button
+            type="button"
+            onClick={() => onNavigate('store')}
+            className="sm:col-span-1 lg:col-span-3 text-left rounded-[6px] border px-3.5 py-3 sm:px-4 sm:py-3.5 lg:py-2.5 transition-colors cursor-pointer flex items-stretch lg:items-center justify-between gap-3 hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+              boxShadow: 'none',
+            }}
+          >
+            <div className="min-w-0 flex-1 flex flex-col lg:flex-row lg:items-center justify-between lg:justify-start gap-1.5 lg:gap-4">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ArchiveX
+                  className="w-3.5 h-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  style={{
+                    color: discontinuedParts.length > 0 ? 'var(--discontinued)' : 'var(--text-muted)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="font-semibold truncate"
+                  style={{ fontSize: 'var(--text-label)', color: 'var(--text-muted)' }}
+                >
+                  {copy.kpis.discontinuedParts}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span
+                  className="counter font-bold"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 'var(--text-counter)',
+                    lineHeight: 1.05,
+                    color: 'var(--text)',
+                  }}
+                >
+                  {discontinuedParts.length}
+                </span>
+                <span
+                  className="mono font-semibold truncate"
+                  style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                >
+                  {data.spareParts.length} SKU
+                </span>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex flex-col lg:flex-row-reverse items-end lg:items-center justify-between gap-1.5 lg:gap-3 text-right">
+              <span
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border font-semibold whitespace-nowrap"
+                style={{
+                  fontSize: '11px',
+                  borderColor:
+                    discontinuedParts.length > 0 ? 'var(--discontinued)' : 'var(--ok)',
+                  color:
+                    discontinuedParts.length > 0 ? 'var(--text-muted)' : 'var(--ok)',
+                  backgroundColor: 'var(--surface-elevated)',
+                }}
+              >
+                {discontinuedParts.length > 0 ? (
+                  <MinusCircle
+                    className="w-3 h-3 shrink-0"
+                    strokeWidth={1.75}
+                    style={{ color: 'var(--discontinued)' }}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>
+                  {discontinuedParts.length > 0
+                    ? copy.kpis.discontinuedPartsFlag
+                    : copy.kpis.discontinuedPartsClear}
+                </span>
+              </span>
+              <span
+                className="truncate max-w-[140px] lg:max-w-[220px]"
+                style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+              >
+                {copy.kpis.discontinuedPartsSub}
+              </span>
+            </div>
           </button>
         </div>
-      </CollapsibleFormSection>
+      </section>
 
-      {/* 2. Quick Plant Folder Directory (Folded) */}
-      <CollapsibleFormSection
-        title="Workspace Folders & Quick Navigation"
-        subtitle="Step into plant sections, assets, maintenance, or store modules"
-        defaultOpen={false}
-      >
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--text-heading)]">
-                Workspace Folders
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Step into a plant section or operational module folder directly
-              </p>
-            </div>
+      {/* =====================================================================
+          2. MAINTENANCE COUNTDOWN — 2 CARDS PER ROW HORIZONTAL SPLIT
+          ===================================================================== */}
+      <section aria-labelledby="maintex-countdown-heading" className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2
+              id="maintex-countdown-heading"
+              className="font-bold tracking-tight"
+              style={{
+                fontFamily: 'var(--font-heading)',
+                fontSize: '22px',
+                lineHeight: 'var(--leading-heading)',
+                color: 'var(--text)',
+              }}
+            >
+              {copy.countdown.heading}
+            </h2>
+            <p
+              className="mt-0.5 truncate"
+              style={{ fontSize: '13px', color: 'var(--text-muted)' }}
+            >
+              {copy.countdown.subheading}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onCreatePreventiveSchedule && (
+              <button
+                type="button"
+                onClick={openAddCounterModal}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-[6px] font-semibold cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--on-accent)',
+                  fontSize: 'var(--text-label)',
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" strokeWidth={2} aria-hidden="true" />
+                <span>{copy.countdown.addCounterBtn}</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onNavigate('assets')}
-              className="text-xs font-semibold text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => onNavigate('alerts')}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-[6px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--accent)',
+                fontSize: 'var(--text-label)',
+              }}
             >
-              <span>Browse Full Hierarchy</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span>{copy.countdown.manageLink}</span>
+              <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            <FolderCard
-              title="Assets & Machine Hierarchy"
-              subtitle="Sections > Machines > Components > Spares"
-              metaItems={[
-                `${data.sections.length} Sections`,
-                `${data.machines.length} Machines`,
-                `${data.components.length} Components`,
-              ]}
-              icon={<Cpu className="w-5 h-5" />}
-              onClick={() => onNavigate('assets')}
-            />
-            <FolderCard
-              title="Maintenance & Inspections"
-              subtitle="Breakdowns, Daily Checks, PM & History"
-              metaItems={[
-                `${openBreakdowns.length} Open Faults`,
-                `${data.preventiveSchedules.length} PM Plans`,
-              ]}
-              icon={<Wrench className="w-5 h-5" />}
-              onClick={() => onNavigate('maintenance')}
-            />
-            <FolderCard
-              title="Complaints Pipeline"
-              subtitle="4-Stage Production Verification"
-              metaItems={[
-                `${data.complaints.length} Total`,
-                `${data.complaints.filter((c) => c.workflowStage !== 'Production Verification' && c.workflowStage !== 'Closed').length} In Progress`,
-              ]}
-              icon={<ShieldAlert className="w-5 h-5" />}
-              onClick={() => onNavigate('complaints')}
-            />
-            <FolderCard
-              title="Store & Spare Inventory"
-              subtitle="Bins, Issues, GRN & Alerts"
-              metaItems={[
-                `${data.spareParts.length} SKUs`,
-                `${activeLowStock.length} Low Stock`,
-              ]}
-              icon={<Boxes className="w-5 h-5" />}
-              onClick={() => onNavigate('store')}
-            />
-            <FolderCard
-              title="Procurement & Orders"
-              subtitle="Requisitions, Approvals & POs"
-              metaItems={[
-                `${pendingRequisitions.length} Pending PR`,
-                `${data.purchaseHistory.length} POs`,
-              ]}
-              icon={<ClipboardList className="w-5 h-5" />}
-              onClick={() => onNavigate('procurement')}
-            />
-            <FolderCard
-              title="Team, Departments & Access"
-              subtitle="Roles, Shifts & Organization Units"
-              metaItems={[
-                `${data.departments.length} Departments`,
-                `${data.users.length} Members`,
-              ]}
-              icon={<Users className="w-5 h-5" />}
-              onClick={() => onNavigate('users')}
-            />
-          </div>
-
-          {data.sections.length > 0 && (
-            <div className="pt-2">
-              <div className="text-xs font-semibold text-[var(--text-secondary)] mb-2">
-                Jump to Section Folder ({data.sections.length})
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {data.sections.slice(0, 4).map((sec) => {
-                  const secMachines = data.machines.filter((m) => m.sectionId === sec.id);
-                  return (
-                    <FolderCard
-                      key={sec.id}
-                      code={sec.code}
-                      title={sec.name}
-                      subtitle={sec.floorZone || sec.supervisor}
-                      metaItems={[`${secMachines.length} Machines`]}
-                      icon={<Folder className="w-5 h-5" />}
-                      onClick={() =>
-                        onOpenSectionFolder ? onOpenSectionFolder(sec.id) : onNavigate('assets')
-                      }
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
-      </CollapsibleFormSection>
 
-      {/* 3. Complaint Lifecycle Pipeline Summary (Folded) */}
-      <CollapsibleFormSection
-        title="Shop-Floor Complaint Lifecycle Pipeline"
-        subtitle="4-Stage Production Verification workflow across all lines"
-        defaultOpen={false}
-      >
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-color)]">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[var(--accent-color)]" />
-                <span>Shop-Floor Complaint Lifecycle (4 Stages)</span>
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                Production-to-maintenance verification stages across all lines
+        {sortedCounters.length === 0 ? (
+          <div
+            className="rounded-[6px] border py-8 px-6 text-center flex flex-col items-center gap-2.5"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+              boxShadow: 'none',
+            }}
+          >
+            <Clock
+              className="w-5 h-5"
+              strokeWidth={1.75}
+              style={{ color: 'var(--text-muted)' }}
+              aria-hidden="true"
+            />
+            <div className="space-y-1 max-w-md">
+              <div
+                className="font-semibold"
+                style={{ fontSize: 'var(--text-base)', color: 'var(--text)' }}
+              >
+                {copy.countdown.emptyTitle}
+              </div>
+              <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
+                {copy.countdown.emptyDescription}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('complaints')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold self-start sm:self-auto min-h-[38px] cursor-pointer"
-            >
-              <span>Open Complaints</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {onCreatePreventiveSchedule && (
+              <button
+                type="button"
+                onClick={openAddCounterModal}
+                className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-[6px] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--on-accent)',
+                  fontSize: 'var(--text-label)',
+                }}
+              >
+                <Plus className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+                <span>{copy.countdown.addCounterBtn}</span>
+              </button>
+            )}
           </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {sortedCounters.map((item) => {
+              const { schedule, machineName, machineCode, assetType, pmStatus, consumedPct } = item;
+              const isOverdue = pmStatus.state === 'overdue';
+              const isDueSoon = pmStatus.state === 'due_soon';
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {WORKFLOW_STAGES.map((stageObj, idx) => {
-              const stageItems = data.complaints.filter((c) => c.workflowStage === stageObj.key);
+              const statusColor = isOverdue
+                ? 'var(--critical)'
+                : isDueSoon
+                ? 'var(--warning)'
+                : 'var(--ok)';
+              const statusText = isOverdue
+                ? copy.countdown.overdueLabel
+                : isDueSoon
+                ? copy.countdown.dueSoonLabel
+                : copy.countdown.onScheduleLabel;
+              const intervalLabel = `${pmStatus.intervalHours.toLocaleString()}${copy.countdown.hoursSuffix}`;
+
               return (
                 <div
-                  key={stageObj.key}
-                  className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-xl p-3.5 flex flex-col justify-between gap-3"
+                  key={schedule.id}
+                  className="rounded-[6px] border px-3.5 py-3 sm:px-4 sm:py-3 flex flex-col justify-between gap-2"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: isOverdue ? 'var(--critical)' : 'var(--border)',
+                    boxShadow: 'none',
+                  }}
                 >
-                  <div className="flex items-center justify-between pb-2.5 border-b border-[var(--border-color)]">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                        {stageObj.step}
-                      </span>
-                      <span className="text-xs font-bold text-[var(--text-heading)]">
-                        {stageObj.label}
-                      </span>
+                  {/* Top Horizontal Split: Counter Name + Machine Link (Left) | Status Pill (Right) */}
+                  <div className="flex items-start justify-between gap-2.5 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="font-semibold truncate"
+                        style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}
+                        title={schedule.title}
+                      >
+                        {schedule.title}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenMachineFolder
+                            ? onOpenMachineFolder(schedule.machineId)
+                            : onNavigate('assets')
+                        }
+                        className="mt-0.5 text-left flex items-center gap-1.5 min-w-0 max-w-full cursor-pointer group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524] rounded-[4px]"
+                      >
+                        <span
+                          className="truncate font-medium group-hover:underline"
+                          style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                        >
+                          {machineName}
+                        </span>
+                        <span
+                          className="mono shrink-0"
+                          style={{ fontSize: '11px', color: 'var(--text-muted)' }}
+                        >
+                          · {machineCode} · {assetType}
+                        </span>
+                      </button>
                     </div>
-                    <StatusBadge tone={idx === 3 ? 'success' : 'info'}>
-                      {stageItems.length}
-                    </StatusBadge>
+
+                    <span
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border font-semibold whitespace-nowrap shrink-0"
+                      style={{
+                        fontSize: '11px',
+                        borderColor: statusColor,
+                        color: statusColor,
+                        backgroundColor: 'var(--surface-elevated)',
+                      }}
+                    >
+                      {isOverdue ? (
+                        <ArrowUp className="w-3 h-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+                      ) : isDueSoon ? (
+                        <Clock className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                      <span>{statusText}</span>
+                    </span>
                   </div>
 
-                  {stageItems.length > 0 ? (
-                    <div className="space-y-2">
-                      {stageItems.slice(0, 2).map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => onNavigate('complaints')}
-                          className="w-full text-left p-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] hover:border-[var(--accent-color)] transition-colors space-y-1 cursor-pointer"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono-tech text-[11px] font-semibold text-[var(--accent-text)]">
-                              {item.complaintCode}
-                            </span>
-                            <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                              {item.priority}
-                            </span>
-                          </div>
-                          <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                            {item.title}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                            {getMachineCode(item.machineId)} &middot; {item.assignedTo}
-                          </div>
-                        </button>
-                      ))}
+                  {/* Bottom Horizontal Split: Large Mono Remaining Hours + Interval (Left) | Edit Action (Right) */}
+                  <div className="flex items-end justify-between gap-2.5">
+                    <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
+                      <div
+                        className="counter font-bold whitespace-nowrap"
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 'var(--text-counter)',
+                          lineHeight: 1.05,
+                          color: isOverdue
+                            ? 'var(--critical)'
+                            : isDueSoon
+                            ? 'var(--warning)'
+                            : 'var(--text)',
+                        }}
+                      >
+                        {formatSignedHours(pmStatus.remainingHours, 1)}
+                        <span className="ml-0.5 text-sm font-semibold">
+                          {copy.countdown.hoursSuffix}
+                        </span>
+                      </div>
+                      <span
+                        className="mono font-medium whitespace-nowrap"
+                        style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                      >
+                        / {intervalLabel} {copy.countdown.ofInterval}
+                      </span>
                     </div>
-                  ) : (
-                    <div className="py-5 text-center text-xs text-[var(--text-muted)]">
-                      No active tickets
-                    </div>
-                  )}
+
+                    {onUpdatePreventiveSchedule && (
+                      <button
+                        type="button"
+                        onClick={() => openEditCounterModal(item)}
+                        className="inline-flex items-center gap-1 px-2.5 min-h-[30px] rounded-[4px] border font-medium shrink-0 cursor-pointer transition-colors hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-muted)',
+                          fontSize: '12px',
+                        }}
+                        title={copy.countdown.modalEditTitle}
+                      >
+                        <Pencil className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+                        <span>{copy.countdown.editCounterBtn}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Thin 4px Progress Bar */}
+                  <div
+                    className="w-full h-[4px] rounded-[2px] overflow-hidden"
+                    style={{ backgroundColor: 'var(--surface-elevated)' }}
+                    role="progressbar"
+                    aria-valuenow={Math.round(consumedPct)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`${schedule.title} ${machineName}`}
+                  >
+                    <div
+                      className="h-full"
+                      style={{
+                        width: `${consumedPct}%`,
+                        backgroundColor: statusColor,
+                      }}
+                    />
+                  </div>
                 </div>
               );
             })}
           </div>
-        </div>
-      </CollapsibleFormSection>
+        )}
+      </section>
 
-      {/* 4. Active Breakdowns & MRO Low-Stock Alerts (Folded) */}
-      <CollapsibleFormSection
-        title="Recent Breakdowns & Low-Stock Alerts"
-        subtitle="Active downtime dispatch and MRO safety stock levels"
-        defaultOpen={false}
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 cmms-card overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[var(--border-color)] flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-[var(--accent-color)]" />
-                <span>Recent Breakdown Dispatch</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('maintenance')}
-                className="text-xs font-semibold text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>View All</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="divide-y divide-[var(--border-color)]">
-              {data.breakdownLogs.length > 0 ? (
-                data.breakdownLogs.slice(0, 4).map((bd) => (
-                  <div
-                    key={bd.id}
-                    onClick={() =>
-                      onOpenMachineFolder ? onOpenMachineFolder(bd.machineId) : onNavigate('maintenance')
-                    }
-                    className="px-5 py-3.5 hover:bg-[var(--bg-secondary)]/60 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-pointer"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                          {bd.ticketCode}
-                        </span>
-                        <StatusBadge
-                          tone={
-                            bd.severity === 'Critical'
-                              ? 'critical'
-                              : bd.severity === 'Major'
-                              ? 'warning'
-                              : 'info'
-                          }
-                        >
-                          {bd.severity}
-                        </StatusBadge>
-                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                          {getMachineCode(bd.machineId)} &middot; {getMachineName(bd.machineId)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[var(--text-secondary)] truncate">
-                        {bd.failureMode}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
-                      <div className="text-right">
-                        <div className="text-xs font-mono-tech font-semibold tabular-nums text-[var(--text-primary)]">
-                          {bd.downtimeMinutes} min
-                        </div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          {bd.assignedTechnician || 'Unassigned'}
-                        </div>
-                      </div>
-                      <StatusBadge tone={bd.status === 'Resolved' ? 'success' : 'critical'}>
-                        {bd.status}
-                      </StatusBadge>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <EmptyState
-                  icon={<CheckCircle2 className="w-5 h-5 text-emerald-500" />}
-                  title="No Breakdown Logs"
-                  description="All production machinery is running normally. Log a ticket if an asset stops unexpectedly."
-                  actionLabel="Open Maintenance"
-                  onAction={() => onNavigate('maintenance')}
-                />
-              )}
-            </div>
+      {/* =====================================================================
+          3. ATTENTION REQUIRED TABLE (44px row height, sticky header)
+          ===================================================================== */}
+      <section aria-labelledby="maintex-attention-heading" className="space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2
+              id="maintex-attention-heading"
+              className="font-bold tracking-tight"
+              style={{
+                fontFamily: 'var(--font-heading)',
+                fontSize: '22px',
+                lineHeight: 'var(--leading-heading)',
+                color: 'var(--text)',
+              }}
+            >
+              {copy.attentionTable.heading}
+            </h2>
+            <p
+              className="mt-0.5 truncate"
+              style={{ fontSize: '13px', color: 'var(--text-muted)' }}
+            >
+              {copy.attentionTable.subheading}
+            </p>
           </div>
 
-          <div className="lg:col-span-5 cmms-card overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[var(--border-color)] flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-500" />
-                <span>Low-Stock Alerts</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('store')}
-                className="text-xs font-semibold text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>Open Store</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="divide-y divide-[var(--border-color)]">
-              {data.lowStockAlerts.length > 0 ? (
-                data.lowStockAlerts.slice(0, 4).map((alert) => (
-                  <div
-                    key={alert.id}
-                    onClick={() => onNavigate('store')}
-                    className="px-5 py-3.5 hover:bg-[var(--bg-secondary)]/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-tech text-xs font-semibold text-[var(--accent-text)]">
-                          {getPartNumber(alert.sparePartId)}
-                        </span>
-                        <StatusBadge
-                          tone={alert.severity === 'Critical' ? 'critical' : 'warning'}
-                        >
-                          {alert.severity}
-                        </StatusBadge>
-                      </div>
-                      <p className="text-xs font-semibold text-[var(--text-primary)] mt-1 truncate">
-                        {getPartName(alert.sparePartId)}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono-tech text-xs tabular-nums text-[var(--text-primary)]">
-                        <span className="text-red-600 dark:text-red-400 font-bold">
-                          {alert.currentQty}
-                        </span>{' '}
-                        / {alert.thresholdQty} min
-                      </div>
-                      <span className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
-                        {alert.alertStatus}
-                      </span>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <EmptyState
-                  icon={<Package className="w-5 h-5 text-emerald-500" />}
-                  title="All Stock Healthy"
-                  description="All spare parts in store bins are above minimum safety reorder levels."
-                  actionLabel="Manage Store"
-                  onAction={() => onNavigate('store')}
-                />
-              )}
-            </div>
+          <div
+            role="group"
+            aria-label={copy.attentionTable.heading}
+            className="inline-flex items-center p-1 rounded-[6px] border overflow-x-auto no-scrollbar shrink-0"
+            style={{
+              backgroundColor: 'var(--surface-elevated)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            {(
+              [
+                { id: 'all', label: copy.attentionTable.filterAll },
+                { id: 'overdue', label: copy.attentionTable.filterOverdue },
+                { id: 'due_soon', label: copy.attentionTable.filterDueSoon },
+                { id: 'parts', label: copy.attentionTable.filterParts },
+              ] as const
+            ).map((tab) => {
+              const active = attentionFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setAttentionFilter(tab.id)}
+                  className="px-3 min-h-[32px] rounded-[4px] font-semibold whitespace-nowrap cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                  style={{
+                    fontSize: '12px',
+                    backgroundColor: active ? 'var(--surface)' : 'transparent',
+                    color: active ? 'var(--text)' : 'var(--text-muted)',
+                    border: active ? '1px solid var(--border)' : '1px solid transparent',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
         </div>
-      </CollapsibleFormSection>
 
-      {/* 5. Machine Fleet & Health Matrix (Collapsible) */}
-      <CollapsibleFormSection
-        title="Machine Fleet & Health Matrix"
-        subtitle={`Live monitoring of ${filteredFleet.length} of ${data.machines.length} active machines`}
-        defaultOpen={true}
-      >
-        <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Cpu className="w-4 h-4 text-[var(--accent-color)]" />
-              <div>
-                <h3 className="text-sm font-bold text-[var(--text-heading)]">
-                  Machine Fleet &amp; Health Matrix
-                </h3>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  Click any machine row to open its full asset folder ({filteredFleet.length} of{' '}
-                  {data.machines.length})
+        <div
+          className="rounded-[6px] border overflow-hidden"
+          style={{
+            backgroundColor: 'var(--surface)',
+            borderColor: 'var(--border)',
+            boxShadow: 'none',
+          }}
+        >
+          {filteredAttentionRows.length === 0 ? (
+            <div className="py-8 px-6 text-center flex flex-col items-center gap-2.5">
+              <CheckCircle2
+                className="w-5 h-5"
+                strokeWidth={1.75}
+                style={{ color: 'var(--ok)' }}
+                aria-hidden="true"
+              />
+              <div className="space-y-1 max-w-md">
+                <div className="font-semibold" style={{ fontSize: 'var(--text-base)', color: 'var(--text)' }}>
+                  {copy.attentionTable.emptyTitle}
+                </div>
+                <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
+                  {copy.attentionTable.emptyDescription}
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('assets')}
+                className="px-4 min-h-[38px] rounded-[6px] border font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                  fontSize: 'var(--text-label)',
+                }}
+              >
+                {copy.attentionTable.emptyAction}
+              </button>
             </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
-              <div className="overflow-x-auto no-scrollbar">
-                <div className="inline-flex items-center gap-1 bg-[var(--bg-primary)] p-1 rounded-lg border border-[var(--border-color)] min-w-max">
-                  {[
-                    { id: 'ALL', label: 'All', count: data.machines.length },
-                    { id: 'Running', label: 'Running', count: onlineMachinesCount },
-                    {
-                      id: 'Breakdown',
-                      label: 'Breakdown',
-                      count: data.machines.filter((m) => m.status === 'Breakdown').length,
-                    },
-                    {
-                      id: 'Under PM',
-                      label: 'Under PM',
-                      count: data.machines.filter((m) => m.status === 'Under PM').length,
-                    },
-                  ].map((tab) => {
-                    const active = fleetStatusFilter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setFleetStatusFilter(tab.id)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors min-h-[34px] cursor-pointer ${
-                          active
-                            ? 'bg-[var(--accent-color)] text-white'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <span>{tab.label}</span>
-                        <span className="font-mono-tech text-[11px] tabular-nums opacity-80">
-                          {tab.count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="relative w-full sm:w-60 shrink-0">
-                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={fleetSearch}
-                  onChange={(e) => setFleetSearch(e.target.value)}
-                  placeholder="Filter machine name or code..."
-                  className="w-full cmms-input pl-8 pr-8 py-2 text-xs placeholder-[var(--text-muted)] min-h-[38px]"
-                />
-                {fleetSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setFleetSearch('')}
-                    aria-label="Clear filter"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {filteredFleet.length === 0 ? (
-            <EmptyState
-              icon={<Cpu className="w-6 h-6" />}
-              title={
-                data.machines.length === 0
-                  ? 'No Machines Registered Yet'
-                  : 'No Machines Match Filter'
-              }
-              description={
-                data.machines.length === 0
-                  ? 'Start by creating a plant section and adding your first machine inside Assets.'
-                  : 'Try adjusting your search keyword or status filter.'
-              }
-              actionLabel={data.machines.length === 0 ? 'Add First Machine' : 'Reset Filter'}
-              onAction={() => {
-                if (data.machines.length === 0) {
-                  onNavigate('assets');
-                } else {
-                  setFleetSearch('');
-                  setFleetStatusFilter('ALL');
-                }
-              }}
-            />
           ) : (
-            <>
-              {/* Mobile Responsive Card View (Zero Horizontal Overflow) */}
-              <div className="md:hidden divide-y divide-[var(--border-color)]">
-                {filteredFleet.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() =>
-                      onOpenMachineFolder ? onOpenMachineFolder(m.id) : onNavigate('assets')
-                    }
-                    className="w-full text-left p-4 hover:bg-[var(--bg-secondary)]/50 transition-colors space-y-2.5 cursor-pointer"
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="w-full min-w-[680px] text-left border-collapse">
+                <thead
+                  className="sticky top-0 z-10 border-b"
+                  style={{
+                    backgroundColor: 'var(--surface-elevated)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <tr
+                    className="h-[44px]"
+                    style={{
+                      fontSize: 'var(--text-label)',
+                      color: 'var(--text-muted)',
+                    }}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                          {m.code} &middot; {getSectionName(m.sectionId)}
-                        </div>
-                        <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                          {m.name}
-                        </div>
-                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                          {m.manufacturer} &middot; {m.modelNumber}
-                        </div>
-                      </div>
-                      <StatusBadge
-                        tone={
-                          m.status === 'Running'
-                            ? 'success'
-                            : m.status === 'Breakdown'
-                            ? 'critical'
-                            : 'warning'
-                        }
-                      >
-                        {m.status}
-                      </StatusBadge>
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] font-mono-tech tabular-nums">
-                      <span>{m.operatingHours.toLocaleString()} hrs</span>
-                      <span>Health: {m.healthScore}%</span>
-                      <span>{m.criticality}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
+                    <th scope="col" className="px-4 font-semibold whitespace-nowrap">
+                      {copy.attentionTable.columns.asset}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold whitespace-nowrap">
+                      {copy.attentionTable.columns.item}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold whitespace-nowrap">
+                      {copy.attentionTable.columns.status}
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-4 font-semibold whitespace-nowrap text-right"
+                    >
+                      {copy.attentionTable.columns.hoursRemaining}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold whitespace-nowrap">
+                      {copy.attentionTable.columns.assignedTo}
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-4 font-semibold whitespace-nowrap text-right"
+                    >
+                      {copy.attentionTable.columns.action}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                  {filteredAttentionRows.map((row) => {
+                    const statusColor =
+                      row.category === 'overdue' || row.category === 'breakdown'
+                        ? 'var(--critical)'
+                        : row.category === 'due_soon' || row.category === 'low_stock'
+                        ? 'var(--warning)'
+                        : 'var(--text-muted)';
 
-              {/* Desktop Data Table */}
-              <div className="hidden md:block overflow-x-auto max-h-[460px]">
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 z-10 bg-[var(--bg-secondary)] border-b border-[var(--border-color)]">
-                    <tr className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      <th className="py-3 px-5">Asset Code</th>
-                      <th className="py-3 px-5">Machine Name &amp; Section</th>
-                      <th className="py-3 px-5">Criticality</th>
-                      <th className="py-3 px-5 text-right">Operating Hrs</th>
-                      <th className="py-3 px-5">Health Score</th>
-                      <th className="py-3 px-5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-color)] text-xs">
-                    {filteredFleet.map((m) => (
+                    const borderColor =
+                      row.category === 'discontinued' ? 'var(--discontinued)' : statusColor;
+
+                    return (
                       <tr
-                        key={m.id}
-                        onClick={() =>
-                          onOpenMachineFolder ? onOpenMachineFolder(m.id) : onNavigate('assets')
-                        }
-                        className="hover:bg-[var(--bg-secondary)]/70 transition-colors cursor-pointer"
+                        key={row.id}
+                        className="h-[44px] transition-colors hover:bg-[var(--surface-elevated)]"
+                        style={{
+                          borderColor: 'var(--border)',
+                          fontSize: 'var(--text-sm)',
+                        }}
                       >
-                        <td className="py-3.5 px-5 font-mono-tech font-semibold text-[var(--accent-text)]">
-                          {m.code}
-                        </td>
-                        <td className="py-3.5 px-5">
-                          <div className="font-semibold text-[var(--text-primary)]">{m.name}</div>
-                          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                            {getSectionName(m.sectionId)} &middot; {m.manufacturer} {m.modelNumber}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-5">
-                          <StatusBadge tone={m.criticality === 'Critical' ? 'critical' : 'info'}>
-                            {m.criticality}
-                          </StatusBadge>
-                        </td>
-                        <td className="py-3.5 px-5 font-mono-tech font-semibold tabular-nums text-right text-[var(--text-primary)]">
-                          {m.operatingHours.toLocaleString()} hrs
-                        </td>
-                        <td className="py-3.5 px-5">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-24 h-2 bg-[var(--bg-secondary)] rounded-full overflow-hidden border border-[var(--border-color)]">
-                              <div
-                                className={`h-full rounded-full ${
-                                  m.healthScore >= 85
-                                    ? 'bg-emerald-500'
-                                    : m.healthScore >= 70
-                                    ? 'bg-amber-500'
-                                    : 'bg-red-500'
-                                }`}
-                                style={{ width: `${m.healthScore}%` }}
-                              />
-                            </div>
-                            <span className="font-mono-tech text-xs font-bold tabular-nums text-[var(--text-primary)]">
-                              {m.healthScore}%
+                        {/* Asset */}
+                        <td className="px-4 py-0 whitespace-nowrap max-w-[200px]">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="mono font-semibold shrink-0"
+                              style={{ fontSize: '12px', color: 'var(--accent)' }}
+                            >
+                              {row.assetCode}
+                            </span>
+                            <span
+                              className="truncate font-medium"
+                              style={{ color: 'var(--text)' }}
+                              title={row.assetName}
+                            >
+                              {row.assetName}
                             </span>
                           </div>
                         </td>
-                        <td className="py-3.5 px-5">
-                          <StatusBadge
-                            tone={
-                              m.status === 'Running'
-                                ? 'success'
-                                : m.status === 'Breakdown'
-                                ? 'critical'
-                                : 'warning'
-                            }
-                            icon={
-                              m.status === 'Running' ? (
-                                <CheckCircle2 className="w-3 h-3" />
-                              ) : undefined
-                            }
+
+                        {/* Item */}
+                        <td className="px-4 py-0 max-w-[240px]">
+                          <div
+                            className="truncate"
+                            style={{ color: 'var(--text)' }}
+                            title={row.item}
                           >
-                            {m.status}
-                          </StatusBadge>
+                            {row.item}
+                          </div>
+                        </td>
+
+                        {/* Status (Icon + Text + Color) */}
+                        <td className="px-4 py-0 whitespace-nowrap">
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border font-semibold"
+                            style={{
+                              fontSize: '11px',
+                              borderColor,
+                              color: statusColor,
+                              backgroundColor: 'var(--surface-elevated)',
+                            }}
+                          >
+                            {row.category === 'overdue' && (
+                              <ArrowUp className="w-3 h-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+                            )}
+                            {row.category === 'due_soon' && (
+                              <Clock className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                            {row.category === 'breakdown' && (
+                              <AlertTriangle className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                            {row.category === 'low_stock' && (
+                              <PackageMinus className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                            {row.category === 'discontinued' && (
+                              <ArchiveX
+                                className="w-3 h-3 shrink-0"
+                                strokeWidth={1.75}
+                                style={{ color: 'var(--discontinued)' }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{row.statusLabel}</span>
+                          </span>
+                        </td>
+
+                        {/* Hours Remaining */}
+                        <td className="px-4 py-0 whitespace-nowrap text-right">
+                          {row.hoursRemaining !== null ? (
+                            <span
+                              className="mono font-semibold"
+                              style={{
+                                color:
+                                  row.hoursRemaining < 0
+                                    ? 'var(--critical)'
+                                    : row.hoursRemaining <= 50
+                                    ? 'var(--warning)'
+                                    : 'var(--text)',
+                              }}
+                            >
+                              {formatSignedHours(row.hoursRemaining, 1)}
+                              {copy.countdown.hoursSuffix}
+                            </span>
+                          ) : (
+                            <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                              —
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Assigned To */}
+                        <td className="px-4 py-0 whitespace-nowrap max-w-[160px]">
+                          <span
+                            className="block truncate"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {row.assignedTo}
+                          </span>
+                        </td>
+
+                        {/* Action */}
+                        <td className="px-4 py-0 whitespace-nowrap text-right">
+                          <button
+                            type="button"
+                            onClick={row.onAction}
+                            className="inline-flex items-center gap-1.5 px-2.5 h-[30px] rounded-[4px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                            style={{
+                              backgroundColor: 'var(--surface-elevated)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text)',
+                              fontSize: '12px',
+                            }}
+                          >
+                            <Wrench className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                            <span>{row.actionLabel}</span>
+                          </button>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
-      </CollapsibleFormSection>
+      </section>
+
+      {/* =====================================================================
+          ADD / EDIT COUNTER & DUE TIME MODAL
+          ===================================================================== */}
+      {counterModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(10, 11, 13, 0.72)' }}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !savingCounter) {
+              setCounterModalOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="maintex-counter-modal-title"
+            className="w-full max-w-md rounded-[6px] border overflow-hidden"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+              boxShadow: 'none',
+            }}
+          >
+            <div
+              className="px-5 py-4 border-b flex items-center justify-between gap-3"
+              style={{
+                backgroundColor: 'var(--surface-elevated)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <h3
+                id="maintex-counter-modal-title"
+                className="font-bold tracking-tight"
+                style={{
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: 'var(--text-base)',
+                  color: 'var(--text)',
+                }}
+              >
+                {editingCounterId
+                  ? copy.countdown.modalEditTitle
+                  : copy.countdown.modalAddTitle}
+              </h3>
+              <button
+                type="button"
+                disabled={savingCounter}
+                onClick={() => setCounterModalOpen(false)}
+                aria-label={copy.countdown.cancelButton}
+                className="min-w-[36px] min-h-[36px] rounded-[4px] border flex items-center justify-center cursor-pointer transition-colors hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <X className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCounterModal} noValidate className="p-5 space-y-4">
+              {/* Machine Select */}
+              <div>
+                <label
+                  htmlFor="dash-counter-machine"
+                  className="block font-semibold mb-1.5"
+                  style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
+                >
+                  {copy.countdown.machineLabel}
+                </label>
+                <select
+                  id="dash-counter-machine"
+                  value={counterMachineId}
+                  onChange={(e) => {
+                    setCounterMachineId(Number(e.target.value));
+                    setCounterModalError(null);
+                  }}
+                  className="w-full min-h-[44px] px-3 rounded-[6px] border cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                    fontSize: 'var(--text-sm)',
+                  }}
+                >
+                  {data.machines.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.code} [{sanitizeAssetType(m.assetType)}] — {m.name} (
+                      {getEffectiveMachineRunningHours(m, nowMs).toFixed(1)}
+                      {copy.countdown.hoursSuffix})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Counter Name */}
+              <div>
+                <label
+                  htmlFor="dash-counter-name"
+                  className="block font-semibold mb-1.5"
+                  style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
+                >
+                  {copy.countdown.counterNameLabel}
+                </label>
+                <input
+                  id="dash-counter-name"
+                  type="text"
+                  maxLength={120}
+                  value={counterTitle}
+                  onChange={(e) => {
+                    setCounterTitle(e.target.value);
+                    setCounterModalError(null);
+                  }}
+                  placeholder={copy.countdown.counterNamePlaceholder}
+                  className="w-full min-h-[44px] px-3 rounded-[6px] border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                    fontSize: 'var(--text-sm)',
+                  }}
+                />
+              </div>
+
+              {/* Counter RH & Due Time */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="dash-counter-rh"
+                    className="block font-semibold mb-1.5"
+                    style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
+                  >
+                    {copy.countdown.counterRhLabel}
+                  </label>
+                  <input
+                    id="dash-counter-rh"
+                    type="number"
+                    min={1}
+                    step="0.1"
+                    value={counterIntervalHr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCounterIntervalHr(val);
+                      if (!editingCounterId && !dueTimeTouched) {
+                        setCounterDueTimeHr(val);
+                      }
+                      setCounterModalError(null);
+                    }}
+                    className="mono w-full min-h-[44px] px-3 rounded-[6px] border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                      fontSize: 'var(--text-sm)',
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="dash-counter-due"
+                    className="block font-semibold mb-1.5"
+                    style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
+                  >
+                    {copy.countdown.dueTimeLabel}
+                  </label>
+                  <input
+                    id="dash-counter-due"
+                    type="number"
+                    step="0.1"
+                    value={counterDueTimeHr}
+                    onChange={(e) => {
+                      setDueTimeTouched(true);
+                      setCounterDueTimeHr(e.target.value);
+                      setCounterModalError(null);
+                    }}
+                    className="mono w-full min-h-[44px] px-3 rounded-[6px] border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                      fontSize: 'var(--text-sm)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Live Elapsed & Target Meter Readout */}
+              {(() => {
+                const intervalVal = Number(counterIntervalHr);
+                const dueVal = Number(counterDueTimeHr);
+                const validBoth =
+                  counterIntervalHr.trim() !== '' &&
+                  Number.isFinite(intervalVal) &&
+                  intervalVal > 0 &&
+                  counterDueTimeHr.trim() !== '' &&
+                  Number.isFinite(dueVal);
+                const passedVal = validBoth ? Math.round((intervalVal - dueVal) * 10) / 10 : 0;
+                const targetMachine = machineMap.get(counterMachineId);
+                const currentMeter = targetMachine
+                  ? getEffectiveMachineRunningHours(targetMachine, nowMs)
+                  : 0;
+                const targetMeter = validBoth ? Math.round((currentMeter + dueVal) * 10) / 10 : 0;
+
+                return (
+                  <div
+                    className="p-3 rounded-[6px] border space-y-1.5"
+                    style={{
+                      backgroundColor: 'var(--surface-elevated)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    {validBoth && (
+                      <div
+                        className="mono font-semibold flex flex-wrap gap-x-4 gap-y-1"
+                        style={{ fontSize: '12px', color: 'var(--text)' }}
+                      >
+                        <span>
+                          {copy.countdown.elapsedPreview}:{' '}
+                          {formatSignedHours(passedVal, 1)}
+                          {copy.countdown.hoursSuffix}
+                        </span>
+                        <span>
+                          {copy.countdown.targetMeterLabel}:{' '}
+                          {targetMeter.toLocaleString(undefined, {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 1,
+                          })}
+                          {copy.countdown.hoursSuffix}
+                        </span>
+                      </div>
+                    )}
+                    <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                      {copy.countdown.dueTimeHelper}
+                    </p>
+                  </div>
+                );
+              })()}
+
+              {counterModalError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-[6px] border font-medium"
+                  style={{
+                    backgroundColor: 'var(--surface-elevated)',
+                    borderColor: 'var(--critical)',
+                    color: 'var(--critical)',
+                    fontSize: '12px',
+                  }}
+                >
+                  {counterModalError}
+                </div>
+              )}
+
+              <div
+                className="pt-2 flex items-center justify-end gap-2 border-t"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                <button
+                  type="button"
+                  disabled={savingCounter}
+                  onClick={() => setCounterModalOpen(false)}
+                  className="px-4 min-h-[44px] rounded-[6px] border font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                  style={{
+                    backgroundColor: 'var(--surface-elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                    fontSize: 'var(--text-sm)',
+                  }}
+                >
+                  {copy.countdown.cancelButton}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCounter}
+                  className="px-4 min-h-[44px] rounded-[6px] font-semibold cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--on-accent)',
+                    fontSize: 'var(--text-sm)',
+                  }}
+                >
+                  {savingCounter ? copy.countdown.savingButton : copy.countdown.saveButton}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -6,9 +6,11 @@ import {
   type DailyMaintenanceItem,
   type EmailBroadcastLogItem,
   type GlobalAnnouncementItem,
+  type Machine,
   type MachineHistoryItem,
   OFFICIAL_SENDER_EMAIL,
   OFFICIAL_SENDER_NAME,
+  PLANT_ROLES,
   PLANT_SHIFTS,
   type PlantStateData,
   type PlantUser,
@@ -19,8 +21,24 @@ import {
   type SuperAdminOverviewData,
   type UpdateRequestItem,
   computeRunningHourPmStatus,
+  getEffectiveMachineRunningHours,
+  isAdminRoleName,
   normalizeShiftLabel,
+  sanitizeAssetType,
+  sanitizePlantRole,
 } from '../types.ts';
+
+function commitMachineElapsedHours(mch: Machine, nowMs: number = Date.now()) {
+  if (mch.status === 'Running' && mch.lastStartedAt) {
+    const startedMs = Date.parse(mch.lastStartedAt);
+    if (!Number.isNaN(startedMs) && nowMs > startedMs) {
+      const elapsedHours = (nowMs - startedMs) / 3600000;
+      mch.operatingHours =
+        Math.round(((Number(mch.operatingHours) || 0) + elapsedHours) * 10000) / 10000;
+    }
+    mch.lastStartedAt = new Date(nowMs).toISOString();
+  }
+}
 
 const STORAGE_KEY_PREFIX = 'cmms_plant_state_v2_';
 const GLOBAL_UPDATE_REQUESTS_KEY = 'cmms_global_update_requests_v1';
@@ -125,28 +143,30 @@ export function buildSeedPlantState(
     {
       id: 1,
       code: `MCH-${code.slice(0, 4)}-01`,
-      name: `${name} Heavy Production Unit 1`,
+      name: `${name} Main Drive Line 1`,
+      assetType: 'Machine' as const,
       sectionId: 1,
       manufacturer: 'Atlas Copco / Siemens Industrial',
       modelNumber: 'IND-8800-PRO',
       serialNumber: `SN-${code.slice(0, 3)}-9821`,
       criticality: 'High',
       status: 'Running',
-      operatingHours: 4280,
-      healthScore: 96,
+      operatingHours: 4038,
+      healthScore: 91,
       installedDate: '2023-01-15',
     },
     {
       id: 2,
       code: `MCH-${code.slice(0, 4)}-02`,
       name: 'Rotary Screw Air Compressor System',
+      assetType: 'Machine' as const,
       sectionId: 3,
       manufacturer: 'Ingersoll Rand',
       modelNumber: 'R-Series 75kW',
       serialNumber: `SN-${code.slice(0, 3)}-4412`,
       criticality: 'Critical',
       status: 'Running',
-      operatingHours: 6150,
+      operatingHours: 9964,
       healthScore: 94,
       installedDate: '2022-08-20',
     },
@@ -154,29 +174,31 @@ export function buildSeedPlantState(
       id: 3,
       code: `MCH-${code.slice(0, 4)}-03`,
       name: 'High-Pressure Steam Boiler (10 Ton/hr)',
+      assetType: 'Machine' as const,
       sectionId: 3,
       manufacturer: 'Thermax Ltd.',
       modelNumber: 'TB-1000-HP',
       serialNumber: `SN-${code.slice(0, 3)}-3318`,
       criticality: 'Critical',
       status: 'Running',
-      operatingHours: 7890,
+      operatingHours: 14850,
       healthScore: 98,
       installedDate: '2021-11-10',
     },
     {
       id: 4,
-      code: `MCH-${code.slice(0, 4)}-04`,
-      name: 'Automatic High-Speed Packaging Line',
-      sectionId: 4,
-      manufacturer: 'Bosch Packaging Machinery',
-      modelNumber: 'PAK-500-AUTO',
+      code: `ENG-${code.slice(0, 4)}-01`,
+      name: 'Combined Cycle Auxiliary Generator Engine',
+      assetType: 'Engine' as const,
+      sectionId: 2,
+      manufacturer: 'Siemens Energy',
+      modelNumber: 'SST-400-AUX',
       serialNumber: `SN-${code.slice(0, 3)}-7729`,
-      criticality: 'Medium',
-      status: 'Running',
-      operatingHours: 3410,
-      healthScore: 92,
-      installedDate: '2023-05-12',
+      criticality: 'Critical',
+      status: 'Idle',
+      operatingHours: 42310,
+      healthScore: 95,
+      installedDate: '2019-05-12',
     },
   ];
 
@@ -186,25 +208,27 @@ export function buildSeedPlantState(
     { id: 3, code: 'CMP-03', name: 'Rotary Airend Screw Mechanism', machineId: 2, category: 'Mechanical', specification: 'Precision Twin Screw 8.5 Bar', condition: 'Optimal', installedDate: '2022-08-20' },
     { id: 4, code: 'CMP-04', name: 'Boiler Feed Water Multistage Centrifugal Pump', machineId: 3, category: 'Mechanical', specification: 'Flow 15m3/hr Head 120m', condition: 'Optimal', installedDate: '2021-11-10' },
     { id: 5, code: 'CMP-05', name: 'Siemens S7-1500 Modular PLC CPU', machineId: 1, category: 'Automation', specification: 'CPU 1515-2 PN with PROFINET', condition: 'Optimal', installedDate: '2023-01-15' },
-    { id: 6, code: 'CMP-06', name: 'Pneumatic Heat-Sealing Clamp Bar', machineId: 4, category: 'Pneumatic', specification: 'Teflon coated dual jaw with PID', condition: 'Optimal', installedDate: '2023-05-12' },
+    { id: 6, code: 'CMP-06', name: 'Turbine Journal & Thrust Bearing Housing', machineId: 4, category: 'Mechanical', specification: 'Tilting-Pad Hydrodynamic Assembly', condition: 'Optimal', installedDate: '2019-05-12' },
   ];
 
-  const spareParts = [
-    { id: 1, partNumber: 'BRG-SKF-6312-2Z', name: 'SKF Heavy Duty Deep Groove Ball Bearing', componentId: 1, machineId: 1, category: 'Mechanical', unit: 'PCS', unitCost: 3800, minStockLevel: 6, leadTimeDays: 7 },
-    { id: 2, partNumber: 'SEAL-MECH-45MM', name: 'Silicon Carbide Mechanical Pump Shaft Seal', componentId: 4, machineId: 3, category: 'Mechanical', unit: 'SET', unitCost: 4500, minStockLevel: 4, leadTimeDays: 10 },
-    { id: 3, partNumber: 'VLV-SOL-24VDC', name: 'Festool 5/2 Way Solenoid Directional Valve', componentId: 6, machineId: 4, category: 'Pneumatic', unit: 'PCS', unitCost: 6200, minStockLevel: 5, leadTimeDays: 5 },
-    { id: 4, partNumber: 'FLT-AIR-IR-075', name: 'High-Efficiency Air Intake Cartridge Filter', componentId: 3, machineId: 2, category: 'Consumable', unit: 'PCS', unitCost: 2900, minStockLevel: 8, leadTimeDays: 3 },
-    { id: 5, partNumber: 'BLT-OPT-SPC-2800', name: 'Optibelt High-Torque Wedge V-Belt Set', componentId: 1, machineId: 1, category: 'Transmission', unit: 'SET', unitCost: 3200, minStockLevel: 6, leadTimeDays: 4 },
-    { id: 6, partNumber: 'PLC-DI16-24VDC', name: 'Siemens S7 Digital Input Module 16-Channel', componentId: 5, machineId: 1, category: 'Electronics', unit: 'PCS', unitCost: 18500, minStockLevel: 2, leadTimeDays: 14 },
+  const spareParts: PlantStateData['spareParts'] = [
+    { id: 1, partNumber: 'BRG-SKF-6312-2Z', name: 'SKF Heavy Duty Deep Groove Ball Bearing', componentId: 1, machineId: 1, category: 'Mechanical', unit: 'PCS', unitCost: 3800, minStockLevel: 6, leadTimeDays: 7, lifecycleStatus: 'Active' },
+    { id: 2, partNumber: 'SEAL-MECH-45MM', name: 'Silicon Carbide Mechanical Pump Shaft Seal', componentId: 4, machineId: 3, category: 'Mechanical', unit: 'SET', unitCost: 4500, minStockLevel: 4, leadTimeDays: 10, lifecycleStatus: 'Active' },
+    { id: 3, partNumber: 'VLV-SOL-24VDC', name: 'Festo 5/2 Way Solenoid Directional Valve', componentId: 6, machineId: 4, category: 'Pneumatic', unit: 'PCS', unitCost: 6200, minStockLevel: 5, leadTimeDays: 5, lifecycleStatus: 'Active' },
+    { id: 4, partNumber: 'FLT-AIR-IR-075', name: 'High-Efficiency Air Intake Cartridge Filter', componentId: 3, machineId: 2, category: 'Consumable', unit: 'PCS', unitCost: 2900, minStockLevel: 8, leadTimeDays: 3, lifecycleStatus: 'Active' },
+    { id: 5, partNumber: 'BLT-OPT-SPC-2800', name: 'Optibelt High-Torque Wedge V-Belt Set', componentId: 1, machineId: 1, category: 'Transmission', unit: 'SET', unitCost: 3200, minStockLevel: 6, leadTimeDays: 4, lifecycleStatus: 'Active' },
+    { id: 6, partNumber: 'PLC-DI16-24VDC', name: 'Siemens S7 Digital Input Module 16-Channel', componentId: 5, machineId: 1, category: 'Electronics', unit: 'PCS', unitCost: 18500, minStockLevel: 2, leadTimeDays: 14, lifecycleStatus: 'Active' },
+    { id: 7, partNumber: 'PLC-S7300-DI8', name: 'Legacy S7-300 8-Ch Relay Module', componentId: 5, machineId: 1, category: 'Electronics', unit: 'PCS', unitCost: 12000, minStockLevel: 1, leadTimeDays: 21, lifecycleStatus: 'Discontinued', replacementPartNumber: 'PLC-DI16-24VDC' },
   ];
 
   const spareStock = [
     { id: 1, sparePartId: 1, binLocation: 'RACK-A1-BIN-04', quantityOnHand: 18, reservedQty: 2, reorderPoint: 6, maxCapacity: 40, lastCountedAt: now },
     { id: 2, sparePartId: 2, binLocation: 'RACK-A2-BIN-11', quantityOnHand: 12, reservedQty: 0, reorderPoint: 4, maxCapacity: 25, lastCountedAt: now },
     { id: 3, sparePartId: 3, binLocation: 'RACK-B1-BIN-02', quantityOnHand: 15, reservedQty: 1, reorderPoint: 5, maxCapacity: 30, lastCountedAt: now },
-    { id: 4, sparePartId: 4, binLocation: 'RACK-B3-BIN-09', quantityOnHand: 24, reservedQty: 4, reorderPoint: 8, maxCapacity: 50, lastCountedAt: now },
+    { id: 4, sparePartId: 4, binLocation: 'RACK-B3-BIN-09', quantityOnHand: 5, reservedQty: 2, reorderPoint: 8, maxCapacity: 50, lastCountedAt: now },
     { id: 5, sparePartId: 5, binLocation: 'RACK-C1-BIN-06', quantityOnHand: 14, reservedQty: 0, reorderPoint: 6, maxCapacity: 35, lastCountedAt: now },
     { id: 6, sparePartId: 6, binLocation: 'SAFE-ELEC-01', quantityOnHand: 5, reservedQty: 0, reorderPoint: 2, maxCapacity: 10, lastCountedAt: now },
+    { id: 7, sparePartId: 7, binLocation: 'OBS-BIN-03', quantityOnHand: 0, reservedQty: 0, reorderPoint: 1, maxCapacity: 4, lastCountedAt: now },
   ];
 
   const users: PlantUser[] = [
@@ -215,10 +239,10 @@ export function buildSeedPlantState(
       displayName: 'Md. Mahfujur Rahman',
       companyCode: code,
       companyName: name,
-      role: 'Plant Admin',
+      role: 'GM',
       departmentId: 1,
       phone: '+8801700000000',
-      shift: 'Morning (06:00 - 14:00)',
+      shift: 'A Shift (6:00 AM - 2:00 PM)',
       rlsPolicyLevel: 'FULL_RLS_SUPERUSER',
       status: 'Active',
       createdAt: now,
@@ -232,51 +256,63 @@ export function buildSeedPlantState(
       ticketCode: `BD-${code.slice(0, 3)}-101`,
       machineId: 2,
       sectionId: 3,
-      severity: 'Medium',
-      failureMode: 'Air compressor intake pressure differential warning',
-      rootCause: 'Intake air filter loaded with particulate dust',
-      actionTaken: 'Replaced intake filter cartridge and recalibrated differential transducer.',
-      reportedBy: 'mdmahfuj0987@gmail.com',
-      assignedTechnician: 'mdmahfuj0987@gmail.com',
-      downtimeMinutes: 45,
-      status: 'Resolved',
+      severity: 'Major',
+      failureMode: 'Compressor intake differential pressure spike',
+      rootCause: 'Particulate loading on primary cartridge',
+      actionTaken: '',
+      reportedBy: 'Engr. Anisur Rahman',
+      assignedTechnician: 'Tariqul Islam',
+      downtimeMinutes: 35,
+      status: 'In Progress',
       reportedAt: now,
-      resolvedAt: now,
+      resolvedAt: null,
     },
   ];
 
   const preventiveSchedules: PreventiveSchedule[] = [
     {
       id: 1,
-      scheduleCode: `PM-${code.slice(0, 3)}-001`,
+      scheduleCode: 'Counter 1',
+      counterNumber: 1,
       machineId: 1,
-      title: 'Weekly Drive Bearing Lubrication & Thermal Scan',
-      frequency: 'Weekly',
-      assignedEngineer: 'mdmahfuj0987@gmail.com',
-      nextDueDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
-      estimatedHours: 2,
-      complianceStatus: 'On Schedule',
+      title: 'Drive Bearing & Oil Analysis',
+      frequency: 'Every 500 hr',
+      intervalHours: 500,
+      nextDueRunningHr: 4240,
+      lastCompletedRunningHr: 3740,
+      assignedEngineer: 'Tariqul Islam',
+      nextDueDate: new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10),
+      estimatedHours: 4,
+      complianceStatus: 'Overdue',
     },
     {
       id: 2,
-      scheduleCode: `PM-${code.slice(0, 3)}-002`,
-      machineId: 3,
-      title: 'Monthly Boiler Safety Valve Testing & Water Quality Analysis',
-      frequency: 'Monthly',
-      assignedEngineer: 'mdmahfuj0987@gmail.com',
-      nextDueDate: new Date(Date.now() + 12 * 86400000).toISOString().slice(0, 10),
-      estimatedHours: 4,
-      complianceStatus: 'On Schedule',
+      scheduleCode: 'Counter 2',
+      counterNumber: 2,
+      machineId: 2,
+      title: 'Compressor Airend Filter Inspection',
+      frequency: 'Every 750 hr',
+      intervalHours: 750,
+      nextDueRunningHr: 9920,
+      lastCompletedRunningHr: 9170,
+      assignedEngineer: 'S. K. Roy',
+      nextDueDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+      estimatedHours: 6,
+      complianceStatus: 'Due Now',
     },
     {
       id: 3,
-      scheduleCode: `PM-${code.slice(0, 3)}-003`,
-      machineId: 2,
-      title: 'Quarterly Air Compressor Oil & Separator Replacement',
-      frequency: 'Quarterly',
-      assignedEngineer: 'mdmahfuj0987@gmail.com',
-      nextDueDate: new Date(Date.now() + 25 * 86400000).toISOString().slice(0, 10),
-      estimatedHours: 3,
+      scheduleCode: 'Counter 3',
+      counterNumber: 3,
+      machineId: 3,
+      title: 'Boiler Tube & Safety Valve Check',
+      frequency: 'Every 2000 hr',
+      intervalHours: 2000,
+      nextDueRunningHr: 19950,
+      lastCompletedRunningHr: 17950,
+      assignedEngineer: 'Anisur Rahman',
+      nextDueDate: new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10),
+      estimatedHours: 8,
       complianceStatus: 'On Schedule',
     },
   ];
@@ -384,7 +420,17 @@ export function buildSeedPlantState(
     spareStock,
     stockIssues: [],
     stockReceives: [],
-    lowStockAlerts: [],
+    lowStockAlerts: [
+      {
+        id: 1,
+        sparePartId: 4,
+        currentQty: 5,
+        thresholdQty: 8,
+        severity: 'Warning',
+        alertStatus: 'Active',
+        triggeredAt: now,
+      },
+    ],
     requisitions,
     approvals: [],
     purchaseHistory: [],
@@ -657,9 +703,11 @@ export function loadLocalPlantState(
         (u) => u.uid === user.uid || u.email.toLowerCase() === user.email!.toLowerCase()
       );
       const nowIso = new Date().toISOString();
-      const chosenRole = workspace?.selectedRole || 'Plant Admin';
+      const chosenRole = sanitizePlantRole(workspace?.selectedRole || PLANT_ROLES[0]);
       const chosenShift = normalizeShiftLabel(workspace?.selectedShift || PLANT_SHIFTS[0]);
-      const rlsLevel = chosenRole === 'Plant Admin' ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED';
+      const rlsLevel = isAdminRoleName(chosenRole)
+        ? 'FULL_RLS_SUPERUSER'
+        : 'COMPANY_RLS_SCOPED';
 
       if (existingIdx === -1) {
         const newUser = {
@@ -788,7 +836,7 @@ export function applyLocalMutation(
   if (url === '/api/users/switch-profile' && method === 'POST') {
     const newCode = normalizeCode(payload?.companyCode || activeCode);
     const newName = payload?.companyName || newCode;
-    const newRole = payload?.role || 'Plant Admin';
+    const newRole = sanitizePlantRole(payload?.role || PLANT_ROLES[0]);
     const newShift = normalizeShiftLabel(payload?.shift || PLANT_SHIFTS[0]);
     const nextState = loadLocalPlantState(
       {
@@ -908,21 +956,25 @@ export function applyLocalMutation(
       sectionId = state.sections[0].id;
     }
     const id = nextId(state.machines);
+    const initialStatus = payload.status || 'Running';
+    const assetType = sanitizeAssetType(payload.assetType);
     state.machines.push({
       id,
       code: payload.code,
       name: payload.name,
+      assetType,
       sectionId,
       manufacturer: payload.manufacturer,
       modelNumber: payload.modelNumber,
       serialNumber: payload.serialNumber,
       criticality: payload.criticality || 'High',
-      status: payload.status || 'Running',
+      status: initialStatus,
       operatingHours: Math.max(0, Number(payload.operatingHours) || 0),
+      lastStartedAt: initialStatus === 'Running' ? new Date().toISOString() : null,
       healthScore: 100,
       installedDate: payload.installedDate || new Date().toISOString().slice(0, 10),
     });
-    appendLog(state, actorEmail, 'Plant Engineer', 'Assets', 'REGISTERED_MACHINE', payload.code, `Registered machine ${payload.name}`);
+    appendLog(state, actorEmail, 'Plant Engineer', 'Assets', 'REGISTERED_MACHINE', payload.code, `Registered ${assetType.toLowerCase()} ${payload.name}`);
     return saveLocalPlantState(state, activeCode);
   }
 
@@ -931,14 +983,41 @@ export function applyLocalMutation(
     const id = Number(parts[parts.length - 2]) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
+      const nowIso = new Date().toISOString();
       const nextHr = Math.max(0, Number(payload.operatingHours) || 0);
-      mch.operatingHours = nextHr;
+      mch.operatingHours = Math.round(nextHr * 10000) / 10000;
+      if (mch.status === 'Running') {
+        mch.lastStartedAt = nowIso;
+      }
       state.preventiveSchedules.forEach((pm) => {
         if (pm.machineId === mch.id) {
-          pm.complianceStatus = computeRunningHourPmStatus(pm, nextHr).complianceStatus;
+          pm.complianceStatus = computeRunningHourPmStatus(pm, mch.operatingHours).complianceStatus;
         }
       });
       appendLog(state, actorEmail, 'Plant Operator', 'Assets', 'UPDATED_RUNNING_HOURS', mch.code, `Updated Total Running Hr to ${nextHr} hr`);
+    }
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url.startsWith('/api/machines/') && url.endsWith('/status') && method === 'PATCH') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const mch = state.machines.find((m) => m.id === id);
+    if (mch) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      if (mch.status === 'Running') {
+        commitMachineElapsedHours(mch, nowMs);
+      }
+      const nextStatus = String(payload.status || 'Stopped');
+      mch.status = nextStatus;
+      mch.lastStartedAt = nextStatus === 'Running' ? nowIso : null;
+      state.preventiveSchedules.forEach((pm) => {
+        if (pm.machineId === mch.id) {
+          pm.complianceStatus = computeRunningHourPmStatus(pm, mch.operatingHours).complianceStatus;
+        }
+      });
+      appendLog(state, actorEmail, 'Plant Operator', 'Assets', 'UPDATED_MACHINE_STATUS', mch.code, `Switched ${mch.name} status to ${nextStatus} (${mch.operatingHours.toFixed(1)} hr)`);
     }
     return saveLocalPlantState(state, activeCode);
   }
@@ -947,24 +1026,37 @@ export function applyLocalMutation(
     const id = Number(url.split('/').pop()) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       if (payload.code !== undefined) mch.code = String(payload.code);
       if (payload.name !== undefined) mch.name = String(payload.name);
+      if (payload.assetType !== undefined) mch.assetType = sanitizeAssetType(payload.assetType);
       if (payload.sectionId !== undefined) mch.sectionId = Number(payload.sectionId) || mch.sectionId;
       if (payload.manufacturer !== undefined) mch.manufacturer = String(payload.manufacturer);
       if (payload.modelNumber !== undefined) mch.modelNumber = String(payload.modelNumber);
       if (payload.serialNumber !== undefined) mch.serialNumber = String(payload.serialNumber);
       if (payload.criticality !== undefined) mch.criticality = String(payload.criticality);
-      if (payload.status !== undefined) mch.status = String(payload.status);
+      if (payload.status !== undefined && String(payload.status) !== mch.status) {
+        if (mch.status === 'Running') {
+          commitMachineElapsedHours(mch, nowMs);
+        }
+        mch.status = String(payload.status);
+        mch.lastStartedAt = mch.status === 'Running' ? nowIso : null;
+      }
       if (payload.installedDate !== undefined) mch.installedDate = String(payload.installedDate);
       if (payload.operatingHours !== undefined) {
         mch.operatingHours = Math.max(0, Number(payload.operatingHours) || 0);
-        state.preventiveSchedules.forEach((pm) => {
-          if (pm.machineId === mch.id) {
-            pm.complianceStatus = computeRunningHourPmStatus(pm, mch.operatingHours).complianceStatus;
-          }
-        });
+        if (mch.status === 'Running') {
+          mch.lastStartedAt = nowIso;
+        }
       }
-      appendLog(state, actorEmail, 'Plant Engineer', 'Assets', 'UPDATED_MACHINE', mch.code, `Updated machine ${mch.name}`);
+      const effectiveHr = getEffectiveMachineRunningHours(mch, nowMs);
+      state.preventiveSchedules.forEach((pm) => {
+        if (pm.machineId === mch.id) {
+          pm.complianceStatus = computeRunningHourPmStatus(pm, effectiveHr).complianceStatus;
+        }
+      });
+      appendLog(state, actorEmail, 'Plant Engineer', 'Assets', 'UPDATED_MACHINE', mch.code, `Updated ${(mch.assetType || 'Machine').toLowerCase()} ${mch.name}`);
     }
     return saveLocalPlantState(state, activeCode);
   }
@@ -1001,6 +1093,7 @@ export function applyLocalMutation(
       specification: payload.specification,
       condition: payload.condition || 'Optimal',
       installedDate: payload.installedDate || new Date().toISOString().slice(0, 10),
+      nameplatePartNumber: payload.nameplatePartNumber ? String(payload.nameplatePartNumber) : '',
     });
     appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'ADDED_COMPONENT', payload.code, `Attached component ${payload.name}`);
     return saveLocalPlantState(state, activeCode);
@@ -1017,6 +1110,7 @@ export function applyLocalMutation(
       if (payload.specification !== undefined) comp.specification = String(payload.specification);
       if (payload.condition !== undefined) comp.condition = String(payload.condition);
       if (payload.installedDate !== undefined) comp.installedDate = String(payload.installedDate);
+      if (payload.nameplatePartNumber !== undefined) comp.nameplatePartNumber = String(payload.nameplatePartNumber);
       appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'UPDATED_COMPONENT', comp.code, `Updated component ${comp.name}`);
     }
     return saveLocalPlantState(state, activeCode);
@@ -1051,6 +1145,8 @@ export function applyLocalMutation(
       unitCost: Number(payload.unitCost) || 0,
       minStockLevel: Number(payload.minStockLevel) || 5,
       leadTimeDays: Number(payload.leadTimeDays) || 7,
+      lifecycleStatus: payload.lifecycleStatus || 'Active',
+      replacementPartNumber: payload.replacementPartNumber ? String(payload.replacementPartNumber) : '',
     });
     const stockId = nextId(state.spareStock);
     const initialStock = Number(payload.initialStock) || 0;
@@ -1095,6 +1191,8 @@ export function applyLocalMutation(
       if (payload.unitCost !== undefined) sp.unitCost = Math.max(0, Number(payload.unitCost) || 0);
       if (payload.minStockLevel !== undefined) sp.minStockLevel = Math.max(0, Number(payload.minStockLevel) || 0);
       if (payload.leadTimeDays !== undefined) sp.leadTimeDays = Math.max(0, Number(payload.leadTimeDays) || 0);
+      if (payload.lifecycleStatus !== undefined) sp.lifecycleStatus = payload.lifecycleStatus;
+      if (payload.replacementPartNumber !== undefined) sp.replacementPartNumber = String(payload.replacementPartNumber);
       const st = state.spareStock.find((s) => s.sparePartId === id);
       if (st) {
         if (payload.binLocation !== undefined) st.binLocation = String(payload.binLocation);
@@ -1141,7 +1239,11 @@ export function applyLocalMutation(
     });
     const mch = state.machines.find((m) => m.id === Number(payload.machineId));
     if (mch) {
+      if (mch.status === 'Running') {
+        commitMachineElapsedHours(mch);
+      }
       mch.status = 'Breakdown';
+      mch.lastStartedAt = null;
       mch.healthScore = 65;
     }
     appendLog(state, actorEmail, 'Maintenance Engineer', 'Maintenance', 'LOGGED_BREAKDOWN', payload.ticketCode, `Logged breakdown: ${payload.failureMode}`);
@@ -1155,9 +1257,13 @@ export function applyLocalMutation(
       bd.status = payload.status;
       bd.actionTaken = payload.actionTaken || bd.actionTaken;
       if (payload.status === 'Resolved') {
-        bd.resolvedAt = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        bd.resolvedAt = nowIso;
         const mch = state.machines.find((m) => m.id === bd.machineId);
         if (mch) {
+          if (mch.status !== 'Running') {
+            mch.lastStartedAt = nowIso;
+          }
           mch.status = 'Running';
           mch.healthScore = 95;
         }
@@ -1169,7 +1275,7 @@ export function applyLocalMutation(
           partsReplaced: 'See Stock Issues',
           technician: bd.assignedTechnician || actorEmail,
           costIncurred: 0,
-          eventDate: new Date().toISOString().slice(0, 10),
+          eventDate: nowIso.slice(0, 10),
         });
       }
       appendLog(state, actorEmail, 'Maintenance Engineer', 'Maintenance', 'UPDATED_BREAKDOWN', bd.ticketCode, `Updated status to ${payload.status}`);
@@ -1198,17 +1304,39 @@ export function applyLocalMutation(
   }
 
   if (url === '/api/preventive-schedules' && method === 'POST') {
+    const nowMs = Date.now();
     const id = nextId(state.preventiveSchedules);
     const targetMachineId = Number(payload.machineId) || 0;
     const mch = state.machines.find((m) => m.id === targetMachineId);
+    const effectiveHr = mch ? getEffectiveMachineRunningHours(mch, nowMs) : 0;
+    const existingForMachine = state.preventiveSchedules.filter(
+      (p) => p.machineId === targetMachineId
+    );
+    const nextCounterNum =
+      Number(payload.counterNumber) > 0
+        ? Number(payload.counterNumber)
+        : Math.max(
+            existingForMachine.length,
+            existingForMachine.reduce((mx, p) => Math.max(mx, Number(p.counterNumber) || 0), 0)
+          ) + 1;
     const intervalHours = Math.max(1, Number(payload.intervalHours) || 500);
-    const nextDueRunningHr =
-      payload.nextDueRunningHr !== undefined && payload.nextDueRunningHr !== ''
-        ? Math.max(0, Number(payload.nextDueRunningHr) || 0)
-        : (mch?.operatingHours || 0) + intervalHours;
+    const hasRemaining =
+      payload.remainingHours !== undefined &&
+      payload.remainingHours !== '' &&
+      Number.isFinite(Number(payload.remainingHours));
+    const nextDueRunningHr = hasRemaining
+      ? Math.round((effectiveHr + Number(payload.remainingHours)) * 10000) / 10000
+      : payload.nextDueRunningHr !== undefined && payload.nextDueRunningHr !== ''
+      ? Math.max(0, Number(payload.nextDueRunningHr) || 0)
+      : Math.round((effectiveHr + intervalHours) * 10000) / 10000;
+    const scheduleCode =
+      payload.scheduleCode && String(payload.scheduleCode).trim()
+        ? String(payload.scheduleCode).trim()
+        : `Counter ${nextCounterNum}`;
     const newSchedule: PreventiveSchedule = {
       id,
-      scheduleCode: payload.scheduleCode,
+      scheduleCode,
+      counterNumber: nextCounterNum,
       machineId: targetMachineId,
       title: payload.title,
       frequency: payload.frequency || `Every ${intervalHours} hr`,
@@ -1220,9 +1348,9 @@ export function applyLocalMutation(
       estimatedHours: Number(payload.estimatedHours) || 4,
       complianceStatus: 'On Schedule',
     };
-    newSchedule.complianceStatus = computeRunningHourPmStatus(newSchedule, mch?.operatingHours || 0).complianceStatus;
+    newSchedule.complianceStatus = computeRunningHourPmStatus(newSchedule, effectiveHr).complianceStatus;
     state.preventiveSchedules.push(newSchedule);
-    appendLog(state, actorEmail, 'Reliability Engineer', 'Maintenance', 'CREATED_PM_SCHEDULE', payload.scheduleCode, `Scheduled PM "${payload.title}" (${intervalHours} hr interval)`);
+    appendLog(state, actorEmail, 'Reliability Engineer', 'Maintenance', 'CREATED_PM_SCHEDULE', scheduleCode, `Created maintenance counter "${payload.title}" (${intervalHours} hr interval)`);
     return saveLocalPlantState(state, activeCode);
   }
 
@@ -1231,13 +1359,22 @@ export function applyLocalMutation(
     const id = Number(parts[parts.length - 2]) || 0;
     const pm = state.preventiveSchedules.find((s) => s.id === id);
     if (pm) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const mch = state.machines.find((m) => m.id === pm.machineId);
+      if (mch && mch.status === 'Running') {
+        commitMachineElapsedHours(mch, nowMs);
+      }
+      const currentTotalHr = mch ? Number(mch.operatingHours) || 0 : 0;
       const completionHr =
         payload.runningHrAtCompletion !== undefined && payload.runningHrAtCompletion !== ''
           ? Math.max(0, Number(payload.runningHrAtCompletion) || 0)
-          : mch?.operatingHours || 0;
+          : currentTotalHr;
       if (mch && completionHr > mch.operatingHours) {
-        mch.operatingHours = completionHr;
+        mch.operatingHours = Math.round(completionHr * 10000) / 10000;
+        if (mch.status === 'Running') {
+          mch.lastStartedAt = nowIso;
+        }
       }
       const partsUsedArr: { sparePartId: number; qty: number }[] = Array.isArray(payload.partsUsed) ? payload.partsUsed : [];
       const partSummaries: string[] = [];
@@ -1254,7 +1391,7 @@ export function applyLocalMutation(
         const st = state.spareStock.find((s) => s.sparePartId === spId);
         if (st) {
           st.quantityOnHand = Math.max(0, st.quantityOnHand - qty);
-          st.lastCountedAt = new Date().toISOString();
+          st.lastCountedAt = nowIso;
           if (st.quantityOnHand <= st.reorderPoint) {
             state.lowStockAlerts.unshift({
               id: nextId(state.lowStockAlerts),
@@ -1263,7 +1400,7 @@ export function applyLocalMutation(
               thresholdQty: st.reorderPoint,
               severity: st.quantityOnHand === 0 ? 'Critical' : 'Warning',
               alertStatus: 'Active',
-              triggeredAt: new Date().toISOString(),
+              triggeredAt: nowIso,
             });
           }
         }
@@ -1275,26 +1412,28 @@ export function applyLocalMutation(
         id: nextId(state.machineHistory),
         machineId: pm.machineId,
         eventType: 'Scheduled Maintenance',
+        counterName: pm.title,
         summary: `Completed ${pm.scheduleCode}: ${pm.title}`,
         partsReplaced: partSummaries.length > 0 ? partSummaries.join(', ') : 'None recorded',
         technician: payload.technician || pm.assignedEngineer || actorEmail,
         costIncurred: totalPartCost,
-        eventDate: payload.eventDate || new Date().toISOString().slice(0, 10),
-        runningHrAtCompletion: completionHr,
+        eventDate: payload.eventDate || nowIso.slice(0, 10),
+        completedAt: nowIso,
+        runningHrAtCompletion: Math.round(completionHr * 10) / 10,
         notes: payload.notes ? String(payload.notes) : '',
         scheduleId: pm.id,
       });
       const intervalHr = Number(pm.intervalHours) > 0 ? Number(pm.intervalHours) : 500;
-      pm.lastCompletedRunningHr = completionHr;
-      pm.lastCompletedAt = new Date().toISOString();
-      pm.nextDueRunningHr = completionHr + intervalHr;
-      const machineCurrentHr = mch?.operatingHours ?? completionHr;
+      const anchorTotalHr = mch ? Number(mch.operatingHours) || 0 : completionHr;
+      pm.lastCompletedRunningHr = Math.round(completionHr * 10) / 10;
+      pm.lastCompletedAt = nowIso;
+      pm.nextDueRunningHr = Math.round((anchorTotalHr + intervalHr) * 10000) / 10000;
       state.preventiveSchedules.forEach((sched) => {
         if (sched.machineId === pm.machineId) {
-          sched.complianceStatus = computeRunningHourPmStatus(sched, machineCurrentHr).complianceStatus;
+          sched.complianceStatus = computeRunningHourPmStatus(sched, anchorTotalHr).complianceStatus;
         }
       });
-      appendLog(state, actorEmail, 'Maintenance Engineer', 'Maintenance', 'COMPLETED_PM_SCHEDULE', pm.scheduleCode, `Completed ${pm.title} at ${completionHr} hr`);
+      appendLog(state, actorEmail, 'Maintenance Engineer', 'Maintenance', 'COMPLETED_PM_SCHEDULE', pm.scheduleCode, `Completed ${pm.title} at ${completionHr.toFixed(1)} hr; counter reset to ${intervalHr} hr`);
     }
     return saveLocalPlantState(state, activeCode);
   }
@@ -1303,7 +1442,11 @@ export function applyLocalMutation(
     const id = Number(url.split('/').pop()) || 0;
     const pm = state.preventiveSchedules.find((s) => s.id === id);
     if (pm) {
+      const nowMs = Date.now();
+      const mch = state.machines.find((m) => m.id === (Number(payload.machineId) || pm.machineId));
+      const effectiveHr = mch ? getEffectiveMachineRunningHours(mch, nowMs) : 0;
       if (payload.scheduleCode !== undefined) pm.scheduleCode = String(payload.scheduleCode);
+      if (payload.counterNumber !== undefined) pm.counterNumber = Number(payload.counterNumber) || pm.counterNumber;
       if (payload.machineId !== undefined) pm.machineId = Number(payload.machineId) || pm.machineId;
       if (payload.title !== undefined) pm.title = String(payload.title);
       if (payload.intervalHours !== undefined) {
@@ -1312,14 +1455,22 @@ export function applyLocalMutation(
       } else if (payload.frequency !== undefined) {
         pm.frequency = String(payload.frequency);
       }
-      if (payload.nextDueRunningHr !== undefined) pm.nextDueRunningHr = Math.max(0, Number(payload.nextDueRunningHr) || 0);
+      if (
+        payload.remainingHours !== undefined &&
+        payload.remainingHours !== '' &&
+        Number.isFinite(Number(payload.remainingHours))
+      ) {
+        pm.nextDueRunningHr =
+          Math.round((effectiveHr + Number(payload.remainingHours)) * 10000) / 10000;
+      } else if (payload.nextDueRunningHr !== undefined) {
+        pm.nextDueRunningHr = Math.max(0, Number(payload.nextDueRunningHr) || 0);
+      }
       if (payload.assignedEngineer !== undefined) pm.assignedEngineer = String(payload.assignedEngineer);
       if (payload.nextDueDate !== undefined) pm.nextDueDate = String(payload.nextDueDate);
       if (payload.estimatedHours !== undefined) pm.estimatedHours = Math.max(0.5, Number(payload.estimatedHours) || 1);
       if (payload.notes !== undefined) pm.notes = String(payload.notes);
-      const mch = state.machines.find((m) => m.id === pm.machineId);
-      pm.complianceStatus = computeRunningHourPmStatus(pm, mch?.operatingHours || 0).complianceStatus;
-      appendLog(state, actorEmail, 'Reliability Engineer', 'Maintenance', 'UPDATED_PM_SCHEDULE', pm.scheduleCode, `Updated schedule "${pm.title}"`);
+      pm.complianceStatus = computeRunningHourPmStatus(pm, effectiveHr).complianceStatus;
+      appendLog(state, actorEmail, 'Reliability Engineer', 'Maintenance', 'UPDATED_PM_SCHEDULE', pm.scheduleCode, `Updated maintenance counter "${pm.title}"`);
     }
     return saveLocalPlantState(state, activeCode);
   }
@@ -1494,7 +1645,7 @@ export function applyLocalMutation(
     const userId = Number(parts[parts.length - 2]);
     const u = state.users.find((usr) => usr.id === userId);
     if (u) {
-      u.role = payload.role;
+      u.role = sanitizePlantRole(payload.role);
       u.departmentId = payload.departmentId ? Number(payload.departmentId) : null;
       u.shift = payload.shift;
       u.rlsPolicyLevel = payload.rlsPolicyLevel;

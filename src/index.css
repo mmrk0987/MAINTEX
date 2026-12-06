@@ -1,110 +1,111 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @layer base {
   /* ==========================================================================
-     MAINTEX INDUSTRIAL DESIGN TOKENS (LIGHT & DARK MODES)
+     MAINTEX INDUSTRIAL DESIGN TOKENS BRIDGE
+     Aligns legacy semantic variables with tokens.css (No shadows, 6px max radius)
      ========================================================================== */
   :root,
   [data-theme="light"],
   .light {
     color-scheme: light;
-    --bg-primary: #F8FAFC;
-    --bg-surface: #FFFFFF;
-    --bg-secondary: #F1F5F9;
-    --bg-hover: #E2E8F0;
-    --border-color: #E2E8F0;
-    --border-strong: #CBD5E1;
-    --text-primary: #0F172A;
-    --text-heading: #0F172A;
-    --text-secondary: #475569;
-    --text-muted: #64748B;
-    --accent-color: #2563EB;
-    --accent-hover: #1D4ED8;
-    --accent-text: #1D4ED8;
-    --accent-soft: rgba(37, 99, 235, 0.1);
-    --card-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+    --bg-primary: var(--bg, #F5F6F8);
+    --bg-surface: var(--surface, #FFFFFF);
+    --bg-secondary: var(--surface-elevated, #EDEFF3);
+    --bg-hover: #E1E4EA;
+    --border-color: var(--border, #E1E4EA);
+    --border-strong: #CBD0DA;
+    --text-primary: var(--text, #0F1115);
+    --text-heading: var(--text, #0F1115);
+    --text-secondary: var(--text-muted, #4B5563);
+    --text-muted: var(--text-muted, #4B5563);
+    --accent-color: var(--accent, #B45309);
+    --accent-hover: #92400E;
+    --accent-text: var(--accent, #B45309);
+    --accent-soft: #FEF3C7;
+    --on-accent: #FFFFFF;
+    --card-shadow: none;
 
-    /* Semantic Status Tokens */
+    /* Semantic Status Tokens (WCAG AA on #FFFFFF / #F5F6F8) */
     --badge-critical-bg: #FEF2F2;
-    --badge-critical-text: #B91C1C;
-    --badge-critical-border: #FECACA;
+    --badge-critical-text: var(--critical, #B91C1C);
+    --badge-critical-border: #FCA5A5;
 
     --badge-warning-bg: #FFFBEB;
-    --badge-warning-text: #B45309;
-    --badge-warning-border: #FDE68A;
+    --badge-warning-text: var(--warning, #B45309);
+    --badge-warning-border: #FCD34D;
 
-    --badge-success-bg: #ECFDF5;
-    --badge-success-text: #047857;
-    --badge-success-border: #A7F3D0;
+    --badge-success-bg: #F0FDF4;
+    --badge-success-text: var(--ok, #15803D);
+    --badge-success-border: #86EFAC;
 
-    --badge-info-bg: #EFF6FF;
-    --badge-info-text: #1D4ED8;
-    --badge-info-border: #BFDBFE;
+    --badge-info-bg: #EDEFF3;
+    --badge-info-text: #0F1115;
+    --badge-info-border: #CBD0DA;
 
-    --badge-neutral-bg: #F1F5F9;
-    --badge-neutral-text: #475569;
-    --badge-neutral-border: #CBD5E1;
+    --badge-neutral-bg: #EDEFF3;
+    --badge-neutral-text: #4B5563;
+    --badge-neutral-border: #D1D5DB;
   }
 
   [data-theme="dark"],
   .dark {
     color-scheme: dark;
-    --bg-primary: #090C10;
-    --bg-surface: #11161D;
-    --bg-secondary: #181F29;
-    --bg-hover: #212A38;
-    --border-color: #232C3B;
-    --border-strong: #334155;
-    --text-primary: #F8FAFC;
-    --text-heading: #F8FAFC;
-    --text-secondary: #94A3B8;
-    --text-muted: #64748B;
-    --accent-color: #3B82F6;
-    --accent-hover: #2563EB;
-    --accent-text: #60A5FA;
-    --accent-soft: rgba(59, 130, 246, 0.14);
+    --bg-primary: var(--bg, #0A0B0D);
+    --bg-surface: var(--surface, #121418);
+    --bg-secondary: var(--surface-elevated, #1A1D23);
+    --bg-hover: #22262E;
+    --border-color: var(--border, #262A31);
+    --border-strong: #343A44;
+    --text-primary: var(--text, #E8EAED);
+    --text-heading: var(--text, #E8EAED);
+    --text-secondary: var(--text-muted, #9AA1AC);
+    --text-muted: var(--text-muted, #9AA1AC);
+    --accent-color: var(--accent, #F5A524);
+    --accent-hover: #D98E16;
+    --accent-text: var(--accent, #F5A524);
+    --accent-soft: #261D0D;
+    --on-accent: #0A0B0D;
     --card-shadow: none;
 
-    /* Semantic Status Tokens (Dark) */
-    --badge-critical-bg: rgba(239, 68, 68, 0.14);
+    /* Semantic Status Tokens (WCAG AA on #121418 / #1A1D23) */
+    --badge-critical-bg: #2A1215;
     --badge-critical-text: #FCA5A5;
-    --badge-critical-border: rgba(239, 68, 68, 0.35);
+    --badge-critical-border: #7F1D1D;
 
-    --badge-warning-bg: rgba(245, 158, 11, 0.14);
+    --badge-warning-bg: #271C0B;
     --badge-warning-text: #FCD34D;
-    --badge-warning-border: rgba(245, 158, 11, 0.35);
+    --badge-warning-border: #78350F;
 
-    --badge-success-bg: rgba(16, 185, 129, 0.14);
-    --badge-success-text: #6EE7B7;
-    --badge-success-border: rgba(16, 185, 129, 0.35);
+    --badge-success-bg: #0D2618;
+    --badge-success-text: #86EFAC;
+    --badge-success-border: #14532D;
 
-    --badge-info-bg: rgba(59, 130, 246, 0.14);
-    --badge-info-text: #93C5FD;
-    --badge-info-border: rgba(59, 130, 246, 0.35);
+    --badge-info-bg: #1A1D23;
+    --badge-info-text: #E8EAED;
+    --badge-info-border: #343A44;
 
-    --badge-neutral-bg: rgba(148, 163, 184, 0.12);
-    --badge-neutral-text: #CBD5E1;
-    --badge-neutral-border: rgba(148, 163, 184, 0.25);
+    --badge-neutral-bg: #1A1D23;
+    --badge-neutral-text: #9AA1AC;
+    --badge-neutral-border: #2E343D;
   }
 
   html,
   body {
-    background-color: var(--bg-primary);
-    color: var(--text-primary);
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    letter-spacing: -0.01em;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-body, "Hind Siliguri", system-ui, sans-serif);
     -webkit-font-smoothing: antialiased;
-    transition: background-color 0.15s ease, color 0.15s ease;
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    letter-spacing: -0.02em;
+    font-family: var(--font-heading, "Barlow Semi Condensed", "Hind Siliguri", sans-serif);
+    letter-spacing: -0.01em;
   }
 
   .font-mono-tech, code, kbd, samp {
-    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: var(--font-mono, "JetBrains Mono", monospace);
     font-variant-numeric: tabular-nums;
   }
 
@@ -114,24 +115,24 @@
 }
 
 /* ==========================================================================
-   SEMANTIC COMPONENT SURFACE & UTILITY CLASSES
+   SEMANTIC COMPONENT SURFACE & UTILITY CLASSES (FLAT, BORDER-ONLY, 6PX MAX)
    ========================================================================== */
 .cmms-canvas {
-  background-color: var(--bg-primary);
-  color: var(--text-primary);
+  background-color: var(--bg);
+  color: var(--text);
 }
 
 .cmms-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: 0.75rem;
-  box-shadow: var(--card-shadow);
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: none;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .cmms-secondary {
-  background-color: var(--bg-secondary);
-  border-color: var(--border-color);
+  background-color: var(--surface-elevated);
+  border-color: var(--border);
 }
 
 .cmms-badge-critical {
@@ -169,23 +170,23 @@ input, select, textarea, button {
   font-family: inherit;
 }
 
-input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible {
-  outline: 2px solid var(--accent-color);
-  outline-offset: 1px;
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid #F5A524;
+  outline-offset: 2px;
 }
 
 .cmms-input {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  border-radius: 0.5rem;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  transition: border-color 0.15s ease;
 }
 
 .cmms-input:focus {
-  border-color: var(--accent-color);
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--accent);
+  outline: 2px solid #F5A524;
+  outline-offset: 1px;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -225,5 +226,5 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--accent-color);
+  background: var(--accent);
 }

@@ -1,0 +1,199 @@
+/* ============================================================================
+   MAINTEX Industrial CMMS — Design Tokens
+   Bilingual UI (Bengali + English) for Dark Control Rooms & Bright Plant Floors
+   ============================================================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* --------------------------------------------------------------------------
+     Color Tokens — Dark Theme (Default: Control Room)
+     -------------------------------------------------------------------------- */
+  --bg: #0A0B0D;
+  --surface: #121418;
+  --surface-elevated: #1A1D23;
+  --border: #262A31;
+  --text: #E8EAED;
+  --text-muted: #9AA1AC;
+  --accent: #F5A524;
+
+  /* Status Semantics */
+  --ok: #22C55E;
+  --warning: #F59E0B;
+  --critical: #EF4444;
+  --discontinued: #6B7280;
+
+  /* --------------------------------------------------------------------------
+     Typography (Bilingual Bengali + English)
+     -------------------------------------------------------------------------- */
+  --font-body: "Hind Siliguri", system-ui, sans-serif;
+  --font-heading: "Barlow Semi Condensed", "Hind Siliguri", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+
+  --text-base: 16px;
+  --text-sm: 14px;
+  --text-label: 13px;
+  --text-h1: 34px;
+  --text-h2: 26px;
+  --text-counter: 28px;
+
+  --leading-body: 1.5;
+  --leading-heading: 1.2;
+
+  /* --------------------------------------------------------------------------
+     Spacing Scale (4px base rhythm)
+     -------------------------------------------------------------------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* --------------------------------------------------------------------------
+     Shape & Elevation (6px max radius, 1px borders, zero box-shadows)
+     -------------------------------------------------------------------------- */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-max: 6px;
+
+  --border-width: 1px;
+  --border-hairline: 1px solid var(--border);
+  --shadow-none: none;
+}
+
+/* ----------------------------------------------------------------------------
+   System Light Mode Fallback (Bright Plant Floor when no explicit dark theme)
+   ---------------------------------------------------------------------------- */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+
+    --bg: #F5F6F8;
+    --surface: #FFFFFF;
+    --surface-elevated: #EDEFF3;
+    --border: #E1E4EA;
+    --text: #0F1115;
+    --text-muted: #4B5563;
+    --accent: #B45309;
+
+    --ok: #15803D;
+    --warning: #B45309;
+    --critical: #B91C1C;
+    --discontinued: #6B7280;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   Explicit Theme Overrides
+   ---------------------------------------------------------------------------- */
+:root[data-theme="light"],
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #F5F6F8;
+  --surface: #FFFFFF;
+  --surface-elevated: #EDEFF3;
+  --border: #E1E4EA;
+  --text: #0F1115;
+  --text-muted: #4B5563;
+  --accent: #B45309;
+
+  --ok: #15803D;
+  --warning: #B45309;
+  --critical: #B91C1C;
+  --discontinued: #6B7280;
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0A0B0D;
+  --surface: #121418;
+  --surface-elevated: #1A1D23;
+  --border: #262A31;
+  --text: #E8EAED;
+  --text-muted: #9AA1AC;
+  --accent: #F5A524;
+
+  --ok: #22C55E;
+  --warning: #F59E0B;
+  --critical: #EF4444;
+  --discontinued: #6B7280;
+}
+
+/* ----------------------------------------------------------------------------
+   Base Typography, Surface Separation & Tabular Numerals
+   ---------------------------------------------------------------------------- */
+@layer base {
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: var(--text-base);
+    line-height: var(--leading-body);
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-heading);
+    line-height: var(--leading-heading);
+  }
+
+  h1 {
+    font-size: var(--text-h1);
+  }
+
+  h2 {
+    font-size: var(--text-h2);
+  }
+}
+
+.surface,
+.surface-elevated {
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-none);
+}
+
+.surface {
+  background-color: var(--surface);
+}
+
+.surface-elevated {
+  background-color: var(--surface-elevated);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.counter {
+  font-family: var(--font-mono);
+  font-size: var(--text-counter);
+  line-height: var(--leading-heading);
+  font-variant-numeric: tabular-nums;
+}
+
+.mono,
+.counter,
+td.num,
+td.number,
+td.numeric,
+th.num,
+th.number,
+th.numeric,
+td[data-numeric],
+th[data-numeric],
+td[data-type="number"],
+th[data-type="number"],
+td[align="right"],
+th[align="right"] {
+  font-variant-numeric: tabular-nums;
+}

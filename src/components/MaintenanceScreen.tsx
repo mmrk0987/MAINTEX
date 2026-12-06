@@ -1,12 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Flame,
   Gauge,
   History,
+  Pause,
   Pencil,
+  Play,
   Plus,
   Trash2,
   Wrench,
@@ -14,11 +17,16 @@ import {
 } from 'lucide-react';
 import {
   BreakdownLog,
+  Machine,
   NavSectionId,
   PLANT_SHIFTS,
   PlantStateData,
   PreventiveSchedule,
   computeRunningHourPmStatus,
+  formatElapsedSession,
+  formatRunningHours,
+  getEffectiveMachineRunningHours,
+  sanitizeAssetType,
 } from '../types.ts';
 import {
   BreadcrumbBar,
@@ -44,9 +52,10 @@ interface MaintenanceScreenProps {
   onDeletePreventiveSchedule: (id: number) => Promise<void>;
   onCompletePreventiveSchedule: (id: number, payload: any) => Promise<void>;
   onUpdateRunningHours: (machineId: number, operatingHours: number) => Promise<void>;
+  onToggleMachineStatus?: (machineId: number, status: string) => Promise<void>;
 }
 
-const PM_INTERVAL_PRESETS = [250, 500, 1000, 2000, 4000, 8000];
+
 
 export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
   data,
@@ -62,6 +71,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
   onDeletePreventiveSchedule,
   onCompletePreventiveSchedule,
   onUpdateRunningHours,
+  onToggleMachineStatus,
 }) => {
   const [subTab, setSubTab] = useState<'breakdowns' | 'daily' | 'preventive' | 'history'>(
     'preventive'
@@ -72,6 +82,23 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
   const [formStep, setFormStep] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [pmRemainingManuallyEdited, setPmRemainingManuallyEdited] = useState(false);
+  const [togglingStatusId, setTogglingStatusId] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasAnyRunningMachine = useMemo(
+    () => data.machines.some((m) => m.status === 'Running' && m.lastStartedAt),
+    [data.machines]
+  );
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (!hasAnyRunningMachine) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyRunningMachine]);
 
   // Resolve breakdown modal
   const [resolvingBd, setResolvingBd] = useState<BreakdownLog | null>(null);
@@ -124,11 +151,12 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
   });
 
   const [pmForm, setPmForm] = useState({
-    scheduleCode: `PM-${new Date().getFullYear()}-${String(data.preventiveSchedules.length + 1).padStart(3, '0')}`,
+    counterNumber: 1,
+    scheduleCode: 'Counter 1',
     machineId: data.machines[0]?.id || 0,
     title: '',
-    intervalHours: 500,
-    nextDueRunningHr: (data.machines[0]?.operatingHours || 0) + 500,
+    intervalHours: 2000,
+    remainingHours: '2000',
     assignedEngineer: '',
     nextDueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
     estimatedHours: 4,
@@ -170,14 +198,24 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
         status: 'Completed',
       });
     } else if (subTab === 'preventive') {
-      const interval = 500;
-      const baseHr = defaultMachine?.operatingHours || 0;
+      const interval = 2000;
+      const targetMachineId = defaultMachine?.id || 0;
+      const existingForMachine = data.preventiveSchedules.filter(
+        (p) => p.machineId === targetMachineId
+      );
+      const nextNum =
+        Math.max(
+          existingForMachine.length,
+          existingForMachine.reduce((mx, p) => Math.max(mx, Number(p.counterNumber) || 0), 0)
+        ) + 1;
+      setPmRemainingManuallyEdited(false);
       setPmForm({
-        scheduleCode: `PM-${new Date().getFullYear()}-${String(data.preventiveSchedules.length + 1).padStart(3, '0')}`,
-        machineId: defaultMachine?.id || 0,
+        counterNumber: nextNum,
+        scheduleCode: `Counter ${nextNum}`,
+        machineId: targetMachineId,
         title: '',
         intervalHours: interval,
-        nextDueRunningHr: baseHr + interval,
+        remainingHours: String(interval),
         assignedEngineer: '',
         nextDueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
         estimatedHours: 4,
@@ -189,20 +227,23 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
 
   const openEditScheduleModal = (pm: PreventiveSchedule) => {
     const machine = data.machines.find((m) => m.id === pm.machineId);
+    const effectiveHr = machine ? getEffectiveMachineRunningHours(machine, Date.now()) : 0;
+    const status = computeRunningHourPmStatus(pm, effectiveHr);
     const interval = Number(pm.intervalHours) > 0 ? Number(pm.intervalHours) : 500;
-    const nextDue =
-      pm.nextDueRunningHr !== undefined && pm.nextDueRunningHr !== null
-        ? Number(pm.nextDueRunningHr)
-        : (machine?.operatingHours || 0) + interval;
+    const machinePms = data.preventiveSchedules.filter((p) => p.machineId === pm.machineId);
+    const fallbackIdx = Math.max(1, machinePms.findIndex((p) => p.id === pm.id) + 1);
+    const counterNum = pm.counterNumber || fallbackIdx;
     setEditingPmId(pm.id);
     setFormStep(0);
     setFormError(null);
+    setPmRemainingManuallyEdited(true);
     setPmForm({
-      scheduleCode: pm.scheduleCode,
+      counterNumber: counterNum,
+      scheduleCode: pm.scheduleCode || `Counter ${counterNum}`,
       machineId: pm.machineId,
       title: pm.title,
       intervalHours: interval,
-      nextDueRunningHr: nextDue,
+      remainingHours: String(Math.round(status.remainingHours * 10) / 10),
       assignedEngineer: pm.assignedEngineer || '',
       nextDueDate: pm.nextDueDate || new Date().toISOString().slice(0, 10),
       estimatedHours: pm.estimatedHours || 4,
@@ -214,10 +255,11 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
 
   const openCompletePmModal = (pm: PreventiveSchedule) => {
     const machine = data.machines.find((m) => m.id === pm.machineId);
+    const liveHr = machine ? getEffectiveMachineRunningHours(machine, Date.now()) : 0;
     setCompletingPm(pm);
     setUsedPartsList([]);
     setCompleteForm({
-      runningHrAtCompletion: machine?.operatingHours || 0,
+      runningHrAtCompletion: Math.round(liveHr * 10) / 10,
       eventDate: new Date().toISOString().slice(0, 10),
       technician: pm.assignedEngineer || '',
       notes: '',
@@ -227,13 +269,28 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
     });
   };
 
+  const getMachineObj = (id: number): Machine | undefined =>
+    data.machines.find((x) => x.id === id);
+
   const getMachineLabel = (id: number) => {
     const m = data.machines.find((x) => x.id === id);
-    return m ? `${m.code} — ${m.name}` : `Machine #${id}`;
+    return m ? `${m.code} [${sanitizeAssetType(m.assetType)}] — ${m.name}` : `Asset #${id}`;
   };
 
-  const getMachineHours = (id: number) =>
-    data.machines.find((x) => x.id === id)?.operatingHours ?? 0;
+  const getMachineHours = (id: number) => {
+    const m = data.machines.find((x) => x.id === id);
+    return m ? getEffectiveMachineRunningHours(m, nowMs) : 0;
+  };
+
+  const handleToggleMachineRunStop = async (machine: Machine, nextStatus: string) => {
+    if (!onToggleMachineStatus || togglingStatusId === machine.id) return;
+    setTogglingStatusId(machine.id);
+    try {
+      await onToggleMachineStatus(machine.id, nextStatus);
+    } finally {
+      setTogglingStatusId(null);
+    }
+  };
 
   const filteredBreakdowns = useMemo(
     () =>
@@ -285,11 +342,11 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
       }
     } else if (subTab === 'preventive') {
       if (formStep === 0 && (!pmForm.scheduleCode.trim() || !pmForm.title.trim())) {
-        setFormError('Schedule Code and Maintenance Task Title are required.');
+        setFormError('Counter Label and Counter Name are required.');
         return false;
       }
       if (formStep === 1 && Number(pmForm.intervalHours) <= 0) {
-        setFormError('Running-hour interval must be greater than 0.');
+        setFormError('Interval Hours must be greater than 0.');
         return false;
       }
     }
@@ -319,13 +376,23 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
           machineId: Number(dmForm.machineId),
         });
       } else if (subTab === 'preventive') {
+        const intervalHrs = Math.max(1, Number(pmForm.intervalHours) || 500);
+        const parsedRemaining =
+          pmForm.remainingHours.trim() === '' || !Number.isFinite(Number(pmForm.remainingHours))
+            ? intervalHrs
+            : Number(pmForm.remainingHours);
         const payload = {
-          ...pmForm,
+          counterNumber: pmForm.counterNumber,
+          scheduleCode: pmForm.scheduleCode.trim() || `Counter ${pmForm.counterNumber}`,
           machineId: Number(pmForm.machineId),
-          intervalHours: Number(pmForm.intervalHours) || 500,
-          nextDueRunningHr: Number(pmForm.nextDueRunningHr) || 500,
-          frequency: `Every ${pmForm.intervalHours} hr`,
+          title: pmForm.title.trim(),
+          intervalHours: intervalHrs,
+          remainingHours: parsedRemaining,
+          assignedEngineer: pmForm.assignedEngineer,
+          nextDueDate: pmForm.nextDueDate,
+          frequency: `Every ${intervalHrs} hr`,
           estimatedHours: Number(pmForm.estimatedHours) || 4,
+          notes: pmForm.notes,
         };
         if (editingPmId) {
           await onUpdatePreventiveSchedule(editingPmId, payload);
@@ -398,13 +465,13 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
             <select
               value={machineFilterId}
               onChange={(e) => setMachineFilterId(Number(e.target.value))}
-              aria-label="Filter by machine"
-              className="cmms-input px-3 py-2 text-xs min-h-[40px] max-w-[220px]"
+              aria-label="Filter by machine or engine"
+              className="cmms-input px-3 py-2 text-xs min-h-[40px] max-w-[240px]"
             >
-              <option value={0}>All Machines ({data.machines.length})</option>
+              <option value={0}>All Machines &amp; Engines ({data.machines.length})</option>
               {data.machines.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.code} — {m.name}
+                  {m.code} [{sanitizeAssetType(m.assetType)}] — {m.name}
                 </option>
               ))}
             </select>
@@ -496,21 +563,36 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
             <>
               {/* Mobile cards */}
               <div className="md:hidden divide-y divide-[var(--border-color)]">
-                {filteredPm.map((pm) => {
+                {filteredPm.map((pm, idx) => {
+                  const machine = getMachineObj(pm.machineId);
                   const currentHr = getMachineHours(pm.machineId);
+                  const isRunning = machine?.status === 'Running';
+                  const elapsedSession = isRunning
+                    ? formatElapsedSession(machine?.lastStartedAt, nowMs)
+                    : null;
                   const status = computeRunningHourPmStatus(pm, currentHr);
                   const isAlert = status.state === 'due_soon' || status.state === 'overdue';
+                  const counterLabel = pm.counterNumber
+                    ? `Counter ${pm.counterNumber}`
+                    : pm.scheduleCode || `Counter ${idx + 1}`;
                   return (
                     <div
                       key={pm.id}
-                      className={`p-4 space-y-2.5 ${isAlert ? 'bg-red-500/5' : ''}`}
+                      className={`p-4 space-y-2.5 ${
+                        isAlert ? 'bg-red-500/10 border-l-4 border-l-red-500' : ''
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                            {pm.scheduleCode} &middot; Every {status.intervalHours} hr
-                          </span>
-                          <div className="text-sm font-bold text-[var(--text-primary)]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono-tech text-xs font-bold px-2 py-0.5 rounded bg-[var(--accent-color)]/15 text-[var(--accent-text)]">
+                              {counterLabel}
+                            </span>
+                            <span className="font-mono-tech text-[11px] text-[var(--text-secondary)]">
+                              Every {status.intervalHours.toLocaleString()} hr
+                            </span>
+                          </div>
+                          <div className="text-sm font-bold text-[var(--text-primary)] mt-1">
                             {pm.title}
                           </div>
                           <button
@@ -525,29 +607,63 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                           {status.label}
                         </StatusBadge>
                       </div>
-                      <div className="font-mono-tech text-xs text-[var(--text-secondary)] flex flex-wrap gap-3">
-                        <span>Current: {currentHr.toLocaleString()} hr</span>
-                        <span>Next Due: {status.nextDueRunningHr.toLocaleString()} hr</span>
+                      <div className="font-mono-tech text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-2.5">
+                        <span>Total: {formatRunningHours(currentHr, 1)} hr</span>
+                        <span>Target: {formatRunningHours(status.nextDueRunningHr, 1)} hr</span>
+                        {elapsedSession && (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            Live +{elapsedSession}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {onToggleMachineStatus && machine && (
+                          <button
+                            type="button"
+                            disabled={togglingStatusId === machine.id}
+                            onClick={() =>
+                              handleToggleMachineRunStop(
+                                machine,
+                                isRunning ? 'Stopped' : 'Running'
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold min-h-[36px] cursor-pointer ${
+                              isRunning
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                                : 'bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                            }`}
+                          >
+                            {isRunning ? (
+                              <>
+                                <Pause className="w-3.5 h-3.5" />
+                                <span>Stop {sanitizeAssetType(machine.assetType)}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Play className="w-3.5 h-3.5" />
+                                <span>Start {sanitizeAssetType(machine.assetType)}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openCompletePmModal(pm)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold min-h-[36px] cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Complete Maintenance</span>
+                          <span>Complete &amp; Reset</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
                             setHourMeterModalMachineId(pm.machineId);
-                            setHourMeterValue(currentHr);
+                            setHourMeterValue(Math.round(currentHr * 10) / 10);
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs font-semibold min-h-[36px] cursor-pointer"
                         >
                           <Gauge className="w-3.5 h-3.5" />
-                          <span>Update Hr</span>
+                          <span>Edit Total Hr</span>
                         </button>
                         <button
                           type="button"
@@ -576,29 +692,37 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      <th className="py-3 px-4">Code</th>
-                      <th className="py-3 px-4">Machine &amp; Hour Meter</th>
-                      <th className="py-3 px-4">Scheduled Task</th>
+                      <th className="py-3 px-4">Counter</th>
+                      <th className="py-3 px-4">Machine / Engine &amp; Meter</th>
+                      <th className="py-3 px-4">Counter Name</th>
                       <th className="py-3 px-4 text-right">Interval</th>
-                      <th className="py-3 px-4 text-right">Next Due Hr</th>
+                      <th className="py-3 px-4 text-right">Target @ Hr</th>
                       <th className="py-3 px-4">Remaining Hours</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-color)] text-xs">
-                    {filteredPm.map((pm) => {
+                    {filteredPm.map((pm, idx) => {
+                      const machine = getMachineObj(pm.machineId);
                       const currentHr = getMachineHours(pm.machineId);
+                      const isRunning = machine?.status === 'Running';
+                      const elapsedSession = isRunning
+                        ? formatElapsedSession(machine?.lastStartedAt, nowMs)
+                        : null;
                       const status = computeRunningHourPmStatus(pm, currentHr);
                       const isAlert = status.state === 'due_soon' || status.state === 'overdue';
+                      const counterLabel = pm.counterNumber
+                        ? `Counter ${pm.counterNumber}`
+                        : pm.scheduleCode || `Counter ${idx + 1}`;
                       return (
                         <tr
                           key={pm.id}
                           className={`hover:bg-[var(--bg-secondary)]/60 transition-colors ${
-                            isAlert ? 'bg-red-500/5' : ''
+                            isAlert ? 'bg-red-500/10' : ''
                           }`}
                         >
-                          <td className="py-3 px-4 font-mono-tech font-semibold text-[var(--accent-text)]">
-                            {pm.scheduleCode}
+                          <td className="py-3 px-4 font-mono-tech font-semibold text-[var(--accent-text)] whitespace-nowrap">
+                            {counterLabel}
                           </td>
                           <td className="py-3 px-4">
                             <button
@@ -608,17 +732,48 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                             >
                               {getMachineLabel(pm.machineId)}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHourMeterModalMachineId(pm.machineId);
-                                setHourMeterValue(currentHr);
-                              }}
-                              className="inline-flex items-center gap-1 mt-0.5 font-mono-tech text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
-                            >
-                              <Gauge className="w-3 h-3" />
-                              <span>{currentHr.toLocaleString()} hr (Update)</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 mt-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHourMeterModalMachineId(pm.machineId);
+                                  setHourMeterValue(Math.round(currentHr * 10) / 10);
+                                }}
+                                className="inline-flex items-center gap-1 font-mono-tech text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
+                              >
+                                <Gauge className="w-3 h-3" />
+                                <span>{formatRunningHours(currentHr, 1)} hr</span>
+                              </button>
+                              {onToggleMachineStatus && machine && (
+                                <button
+                                  type="button"
+                                  disabled={togglingStatusId === machine.id}
+                                  onClick={() =>
+                                    handleToggleMachineRunStop(
+                                      machine,
+                                      isRunning ? 'Stopped' : 'Running'
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono-tech text-[10px] font-semibold cursor-pointer ${
+                                    isRunning
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                >
+                                  {isRunning ? (
+                                    <>
+                                      <Pause className="w-2.5 h-2.5" />
+                                      <span>Running{elapsedSession ? ` · ${elapsedSession}` : ''}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Play className="w-2.5 h-2.5" />
+                                      <span>{machine.status || 'Stopped'}</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4">
                             <div className="font-medium text-[var(--text-primary)]">{pm.title}</div>
@@ -632,7 +787,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                             {status.intervalHours.toLocaleString()} hr
                           </td>
                           <td className="py-3 px-4 font-mono-tech tabular-nums text-right font-semibold text-[var(--text-primary)]">
-                            {status.nextDueRunningHr.toLocaleString()} hr
+                            {formatRunningHours(status.nextDueRunningHr, 1)} hr
                           </td>
                           <td className="py-3 px-4">
                             <StatusBadge tone={isAlert ? 'critical' : 'success'}>
@@ -647,12 +802,12 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" />
-                                <span>Complete Maintenance</span>
+                                <span>Complete &amp; Reset</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openEditScheduleModal(pm)}
-                                title="Edit schedule"
+                                title="Edit counter"
                                 aria-label={`Edit ${pm.title}`}
                                 className="p-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--accent-color)]/15 text-[var(--text-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
                               >
@@ -661,7 +816,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setDeletingPm(pm)}
-                                title="Delete schedule"
+                                title="Delete counter"
                                 aria-label={`Delete ${pm.title}`}
                                 className="p-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-red-500/15 text-[var(--text-secondary)] hover:text-red-500 cursor-pointer"
                               >
@@ -934,10 +1089,10 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Date / Time</th>
                     <th className="py-3 px-4">Machine</th>
-                    <th className="py-3 px-4">Event Type</th>
-                    <th className="py-3 px-4 text-right">Running Hr</th>
+                    <th className="py-3 px-4">Counter / Event</th>
+                    <th className="py-3 px-4 text-right">Total Hr @ Done</th>
                     <th className="py-3 px-4">Summary &amp; Notes</th>
                     <th className="py-3 px-4">Parts Used</th>
                     <th className="py-3 px-4 text-right">Cost</th>
@@ -949,8 +1104,10 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                       key={mh.id}
                       className="hover:bg-[var(--bg-secondary)]/60 transition-colors"
                     >
-                      <td className="py-3 px-4 font-mono-tech text-[var(--text-secondary)]">
-                        {mh.eventDate}
+                      <td className="py-3 px-4 font-mono-tech text-[var(--text-secondary)] whitespace-nowrap">
+                        {mh.completedAt
+                          ? new Date(mh.completedAt).toLocaleString()
+                          : mh.eventDate}
                       </td>
                       <td className="py-3 px-4">
                         <button
@@ -962,11 +1119,16 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                         </button>
                       </td>
                       <td className="py-3 px-4 font-mono-tech text-[var(--accent-text)]">
-                        {mh.eventType}
+                        <div>{mh.eventType}</div>
+                        {mh.counterName && (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[var(--accent-color)]/15 text-[10px] font-semibold text-[var(--accent-text)]">
+                            {mh.counterName}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono-tech tabular-nums text-right text-[var(--text-primary)]">
                         {mh.runningHrAtCompletion !== undefined
-                          ? `${mh.runningHrAtCompletion.toLocaleString()} hr`
+                          ? `${formatRunningHours(mh.runningHrAtCompletion, 1)} hr`
                           : '—'}
                       </td>
                       <td className="py-3 px-4">
@@ -1004,8 +1166,8 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
             : subTab === 'daily'
             ? 'Record Shift Daily Inspection'
             : editingPmId
-            ? 'Edit Scheduled Maintenance'
-            : 'Add Scheduled Maintenance'
+            ? `Edit ${pmForm.scheduleCode || `Counter ${pmForm.counterNumber}`}`
+            : `Add Maintenance Counter (${pmForm.scheduleCode || `Counter ${pmForm.counterNumber}`})`
         }
         subtitle="Complete both steps to save this record."
         footer={
@@ -1043,9 +1205,9 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                 : submitting
                 ? 'Saving...'
                 : editingPmId
-                ? 'Update'
+                ? 'Update Counter'
                 : subTab === 'preventive'
-                ? 'Save Schedule'
+                ? 'Save Counter'
                 : 'Save'}
             </button>
           </>
@@ -1294,37 +1456,48 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Schedule Code *
+                    Counter Label / Number *
                   </label>
                   <input
                     required
                     value={pmForm.scheduleCode}
                     onChange={(e) => setPmForm({ ...pmForm, scheduleCode: e.target.value })}
+                    placeholder="e.g. Counter 1"
                     className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Machine
+                    Machine / Engine
                   </label>
                   <select
                     value={pmForm.machineId}
                     onChange={(e) => {
                       const mId = Number(e.target.value);
-                      const m = data.machines.find((x) => x.id === mId);
+                      const existingForM = data.preventiveSchedules.filter(
+                        (p) => p.machineId === mId
+                      );
+                      const nextNum =
+                        Math.max(
+                          existingForM.length,
+                          existingForM.reduce(
+                            (mx, p) => Math.max(mx, Number(p.counterNumber) || 0),
+                            0
+                          )
+                        ) + 1;
                       setPmForm({
                         ...pmForm,
                         machineId: mId,
-                        nextDueRunningHr: editingPmId
-                          ? pmForm.nextDueRunningHr
-                          : (m?.operatingHours || 0) + (Number(pmForm.intervalHours) || 500),
+                        counterNumber: editingPmId ? pmForm.counterNumber : nextNum,
+                        scheduleCode: editingPmId ? pmForm.scheduleCode : `Counter ${nextNum}`,
                       });
                     }}
                     className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
                   >
                     {data.machines.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.code} — {m.name} ({(m.operatingHours || 0).toLocaleString()} hr)
+                        {m.code} [{sanitizeAssetType(m.assetType)}] — {m.name} (
+                        {formatRunningHours(getEffectiveMachineRunningHours(m, nowMs), 1)} hr)
                       </option>
                     ))}
                   </select>
@@ -1332,13 +1505,13 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Maintenance Task Title *
+                  Counter Name *
                 </label>
                 <input
                   required
                   value={pmForm.title}
                   onChange={(e) => setPmForm({ ...pmForm, title: e.target.value })}
-                  placeholder="e.g. 500 Hr Oil Filter & Bearing Inspection"
+                  placeholder="e.g. Lube Oil Filter Change, Bearing Inspection, Overhaul"
                   className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
                 />
               </div>
@@ -1347,72 +1520,72 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
 
           {subTab === 'preventive' && formStep === 1 && (
             <>
-              <div>
-                <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Running-Hour Interval Presets
-                </label>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {PM_INTERVAL_PRESETS.map((hrs) => (
-                    <button
-                      key={hrs}
-                      type="button"
-                      onClick={() => {
-                        const baseHr = getMachineHours(pmForm.machineId);
-                        setPmForm({
-                          ...pmForm,
-                          intervalHours: hrs,
-                          nextDueRunningHr: editingPmId ? pmForm.nextDueRunningHr : baseHr + hrs,
-                        });
-                      }}
-                      className={`px-2.5 py-1 rounded-md font-mono-tech text-xs font-semibold border cursor-pointer ${
-                        Number(pmForm.intervalHours) === hrs
-                          ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
-                          : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-color)]'
-                      }`}
-                    >
-                      {hrs.toLocaleString()} hr
-                    </button>
-                  ))}
-                </div>
-              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Interval (hr) *
+                    Counter RH (Interval Hours) *
                   </label>
                   <input
                     type="number"
                     min={1}
+                    step="0.1"
                     required
                     value={pmForm.intervalHours}
                     onChange={(e) => {
                       const hrs = Number(e.target.value) || 0;
-                      const baseHr = getMachineHours(pmForm.machineId);
                       setPmForm({
                         ...pmForm,
                         intervalHours: hrs,
-                        nextDueRunningHr: editingPmId ? pmForm.nextDueRunningHr : baseHr + hrs,
+                        remainingHours:
+                          !editingPmId && !pmRemainingManuallyEdited
+                            ? String(hrs)
+                            : pmForm.remainingHours,
                       });
                     }}
-                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                    placeholder="e.g. 2000"
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[44px]"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Next Due Running Hr *
+                    Due Time (Remaining RH) *
                   </label>
                   <input
                     type="number"
-                    min={0}
+                    step="0.1"
                     required
-                    value={pmForm.nextDueRunningHr}
-                    onChange={(e) =>
-                      setPmForm({ ...pmForm, nextDueRunningHr: Number(e.target.value) })
-                    }
-                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                    value={pmForm.remainingHours}
+                    onChange={(e) => {
+                      setPmRemainingManuallyEdited(true);
+                      setPmForm({ ...pmForm, remainingHours: e.target.value });
+                    }}
+                    placeholder={String(pmForm.intervalHours || 2000)}
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[44px]"
                   />
                 </div>
               </div>
+              {(() => {
+                const intervalVal = Number(pmForm.intervalHours) || 0;
+                const dueVal = Number(pmForm.remainingHours);
+                const validDue = pmForm.remainingHours.trim() !== '' && Number.isFinite(dueVal);
+                const passedVal = validDue ? Math.round((intervalVal - dueVal) * 10) / 10 : 0;
+                const targetMch = data.machines.find((m) => m.id === Number(pmForm.machineId));
+                const mchHr = targetMch ? getEffectiveMachineRunningHours(targetMch, nowMs) : 0;
+                const targetDueHr = validDue ? Math.round((mchHr + dueVal) * 10) / 10 : 0;
+                return (
+                  <div className="p-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[11px] space-y-1">
+                    {validDue && intervalVal > 0 && (
+                      <div className="font-mono-tech font-semibold text-[var(--text-primary)] flex flex-wrap gap-x-4 gap-y-1">
+                        <span>Already passed: {passedVal.toLocaleString()} hr</span>
+                        <span>Due at machine meter: {targetDueHr.toLocaleString()} hr</span>
+                      </div>
+                    )}
+                    <p className="text-[var(--text-muted)]">
+                      Enter any Counter RH and edit Due Time if hours already passed (e.g. 1500 hr left on a 2000 hr counter). Counts down to minus (&lt; 0) when overdue.
+                    </p>
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
@@ -1449,10 +1622,10 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
       <ModalShell
         isOpen={completingPm !== null}
         onClose={() => setCompletingPm(null)}
-        title={`Complete Maintenance · ${completingPm?.scheduleCode || ''}`}
+        title={`Complete & Reset · ${completingPm?.scheduleCode || ''}`}
         subtitle={
           completingPm
-            ? `${completingPm.title} · Interval: Every ${completingPm.intervalHours || 500} hr`
+            ? `${completingPm.title} · Interval: Every ${(completingPm.intervalHours || 500).toLocaleString()} hr`
             : undefined
         }
         footer={
@@ -1470,30 +1643,38 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               disabled={submitting}
               className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
             >
-              {submitting ? 'Saving...' : 'Complete Maintenance'}
+              {submitting ? 'Saving...' : 'Complete & Reset Counter'}
             </button>
           </>
         }
       >
         <form id="maint-complete-pm-form" onSubmit={handleConfirmCompletePm} className="space-y-4 text-xs">
-          <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] flex items-center justify-between">
-            <span className="text-[var(--text-secondary)]">Next Due Target After Completion:</span>
-            <span className="font-mono-tech font-bold text-[var(--accent-text)]">
-              {(
-                (Number(completeForm.runningHrAtCompletion) || 0) +
-                (Number(completingPm?.intervalHours) || 500)
-              ).toLocaleString()}{' '}
-              hr
-            </span>
+          <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-secondary)]">Counter Resets To:</span>
+              <span className="font-mono-tech font-bold text-emerald-500">
+                {(completingPm?.intervalHours || 500).toLocaleString()}.0 hr remaining (Target{' '}
+                {formatRunningHours(
+                  (Number(completeForm.runningHrAtCompletion) || 0) +
+                    (Number(completingPm?.intervalHours) || 500),
+                  1
+                )}{' '}
+                hr)
+              </span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Machine Total Running Hr stays cumulative and is never reduced or reset.
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                Running Hr at Completion *
+                Total Running Hr at Completion *
               </label>
               <input
                 type="number"
+                step="0.1"
                 min={0}
                 required
                 value={completeForm.runningHrAtCompletion}

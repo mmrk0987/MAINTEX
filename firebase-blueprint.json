@@ -45,16 +45,9 @@
         "companyName": { "type": "string", "minLength": 1, "maxLength": 200 },
         "role": {
           "type": "string",
-          "enum": [
-            "Plant Admin",
-            "Maintenance Engineer",
-            "Production Supervisor",
-            "Store Keeper",
-            "Procurement Officer",
-            "System Admin",
-            "Plant Manager",
-            "Operator"
-          ]
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Engineering/management role or user-entered custom industry role"
         },
         "departmentId": { "type": "number" },
         "phone": { "type": "string", "maxLength": 40 },

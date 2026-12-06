@@ -6,10 +6,12 @@ export type NavSectionId =
   | 'complaints'
   | 'store'
   | 'procurement'
+  | 'alerts'
   | 'users'
   | 'activity'
   | 'reports'
   | 'documents'
+  | 'settings'
   | 'update-requests'
   | 'instructions';
 
@@ -28,13 +30,58 @@ export interface CompanyDirectoryItem {
   lastActiveAt: string;
 }
 
-export const PLANT_ROLES = [
-  'Plant Admin',
-  'Maintenance Engineer',
-  'Production Supervisor',
-  'Store Keeper',
-  'Procurement Officer',
+export const ONBOARDING_ROLES = [
+  'Sub Assistant Engineer',
+  'Asst. Engineer',
+  'Asst Manager',
+  'AGM',
+  'Deputy Manager',
+  'DGM',
+  'GM',
 ] as const;
+
+export type PresetPlantRole = (typeof ONBOARDING_ROLES)[number];
+export type OnboardingRole = string;
+
+export const CUSTOM_ROLE_SENTINEL = '__CUSTOM__';
+
+export const ONBOARDING_SHIFTS = ['A', 'B', 'C', 'General'] as const;
+
+export type OnboardingShift = (typeof ONBOARDING_SHIFTS)[number];
+
+export const PLANT_ROLES = [
+  'Sub Assistant Engineer',
+  'Asst. Engineer',
+  'Asst Manager',
+  'AGM',
+  'Deputy Manager',
+  'DGM',
+  'GM',
+] as const;
+
+const ADMIN_ROLE_SET = new Set([
+  'AGM',
+  'Deputy Manager',
+  'DGM',
+  'GM',
+  'Plant Admin',
+  'System Admin',
+  'Plant Manager',
+]);
+
+export function isAdminRoleName(role?: string | null): boolean {
+  const clean = (role || '').trim();
+  if (!clean) return false;
+  return ADMIN_ROLE_SET.has(clean);
+}
+
+export function sanitizePlantRole(role?: string | null): string {
+  const clean = (role || '').trim().slice(0, 80);
+  if (!clean || clean === CUSTOM_ROLE_SENTINEL) {
+    return PLANT_ROLES[0];
+  }
+  return clean;
+}
 
 export const PLANT_SHIFTS = [
   'G Shift (8:00 AM - 5:00 PM)',
@@ -48,6 +95,8 @@ export function normalizeShiftLabel(raw?: string | null): string {
   if (!s) return PLANT_SHIFTS[0];
   const lower = s.toLowerCase();
   if (
+    lower === 'general' ||
+    lower === 'g' ||
     lower.includes('general') ||
     lower.startsWith('g shift') ||
     lower.includes('09:00') ||
@@ -56,6 +105,7 @@ export function normalizeShiftLabel(raw?: string | null): string {
     return 'G Shift (8:00 AM - 5:00 PM)';
   }
   if (
+    lower === 'a' ||
     lower.includes('shift a') ||
     lower.startsWith('a shift') ||
     lower.includes('06:00 - 14:00') ||
@@ -64,6 +114,7 @@ export function normalizeShiftLabel(raw?: string | null): string {
     return 'A Shift (6:00 AM - 2:00 PM)';
   }
   if (
+    lower === 'b' ||
     lower.includes('shift b') ||
     lower.startsWith('b shift') ||
     lower.includes('14:00 - 22:00') ||
@@ -72,6 +123,7 @@ export function normalizeShiftLabel(raw?: string | null): string {
     return 'B Shift (2:00 PM - 10:00 PM)';
   }
   if (
+    lower === 'c' ||
     lower.includes('shift c') ||
     lower.startsWith('c shift') ||
     lower.includes('22:00 - 06:00') ||
@@ -80,6 +132,14 @@ export function normalizeShiftLabel(raw?: string | null): string {
     return 'C Shift (10:00 PM - 6:00 AM)';
   }
   return PLANT_SHIFTS[0];
+}
+
+export function toOnboardingShiftCode(raw?: string | null): OnboardingShift {
+  const normalized = normalizeShiftLabel(raw);
+  if (normalized.startsWith('A Shift')) return 'A';
+  if (normalized.startsWith('B Shift')) return 'B';
+  if (normalized.startsWith('C Shift')) return 'C';
+  return 'General';
 }
 
 export interface CompanyWorkspaceProfile {
@@ -134,10 +194,18 @@ export interface Section {
   status: string;
 }
 
+export const ASSET_TYPES = ['Machine', 'Engine'] as const;
+export type AssetType = (typeof ASSET_TYPES)[number];
+
+export function sanitizeAssetType(raw?: string | null): AssetType {
+  return (raw || '').trim().toLowerCase() === 'engine' ? 'Engine' : 'Machine';
+}
+
 export interface Machine {
   id: number;
   code: string;
   name: string;
+  assetType?: AssetType;
   sectionId: number;
   manufacturer: string;
   modelNumber: string;
@@ -145,8 +213,46 @@ export interface Machine {
   criticality: string;
   status: string;
   operatingHours: number;
+  lastStartedAt?: string | null;
   healthScore: number;
   installedDate: string;
+}
+
+export function getEffectiveMachineRunningHours(
+  machine: Pick<Machine, 'operatingHours' | 'status' | 'lastStartedAt'>,
+  nowMs: number = Date.now()
+): number {
+  const base = Number(machine.operatingHours) || 0;
+  if (machine.status === 'Running' && machine.lastStartedAt) {
+    const startedMs = Date.parse(machine.lastStartedAt);
+    if (!Number.isNaN(startedMs) && nowMs > startedMs) {
+      const elapsedHours = (nowMs - startedMs) / 3600000;
+      return Math.round((base + elapsedHours) * 10000) / 10000;
+    }
+  }
+  return Math.round(base * 10000) / 10000;
+}
+
+export function formatRunningHours(hours: number, decimals: number = 1): string {
+  const safe = Number.isFinite(hours) ? hours : 0;
+  return safe.toLocaleString(undefined, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+
+export function formatElapsedSession(
+  lastStartedAt?: string | null,
+  nowMs: number = Date.now()
+): string | null {
+  if (!lastStartedAt) return null;
+  const startedMs = Date.parse(lastStartedAt);
+  if (Number.isNaN(startedMs) || nowMs < startedMs) return null;
+  const totalSec = Math.floor((nowMs - startedMs) / 1000);
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export interface ComponentItem {
@@ -158,7 +264,10 @@ export interface ComponentItem {
   specification: string;
   condition: string;
   installedDate: string;
+  nameplatePartNumber?: string;
 }
+
+export type SparePartLifecycleStatus = 'Active' | 'Phase-out / Obsolete' | 'Discontinued';
 
 export interface SparePart {
   id: number;
@@ -173,6 +282,8 @@ export interface SparePart {
   unitCost: number;
   minStockLevel: number;
   leadTimeDays: number;
+  lifecycleStatus?: SparePartLifecycleStatus;
+  replacementPartNumber?: string;
 }
 
 export interface BreakdownLog {
@@ -210,6 +321,7 @@ export interface DailyMaintenanceItem {
 export interface PreventiveSchedule {
   id: number;
   scheduleCode: string;
+  counterNumber?: number;
   machineId: number;
   title: string;
   frequency: string;
@@ -252,18 +364,18 @@ export function computeRunningHourPmStatus(
       nextDueRunningHr,
       remainingHours,
       state: 'overdue',
-      label: `${remainingHours} hr overdue`,
+      label: `${remainingHours.toFixed(1)} hr Overdue`,
       complianceStatus: 'Overdue',
     };
   }
   if (remainingHours <= 50) {
-    const formatted = remainingHours === 0 ? '00' : String(remainingHours);
+    const formatted = remainingHours === 0 ? '00.0' : remainingHours.toFixed(1);
     return {
       intervalHours,
       nextDueRunningHr,
       remainingHours,
       state: 'due_soon',
-      label: `${formatted} hr left (Due Now)`,
+      label: remainingHours === 0 ? '00.0 hr (Due Now)' : `${formatted} hr left (Due Soon)`,
       complianceStatus: 'Due Now',
     };
   }
@@ -272,7 +384,7 @@ export function computeRunningHourPmStatus(
     nextDueRunningHr,
     remainingHours,
     state: 'normal',
-    label: `${remainingHours} hr left`,
+    label: `${remainingHours.toFixed(1)} hr left`,
     complianceStatus: 'On Schedule',
   };
 }
@@ -286,6 +398,8 @@ export interface MachineHistoryItem {
   technician: string;
   costIncurred: number;
   eventDate: string;
+  completedAt?: string;
+  counterName?: string;
   runningHrAtCompletion?: number;
   notes?: string;
   scheduleId?: number;

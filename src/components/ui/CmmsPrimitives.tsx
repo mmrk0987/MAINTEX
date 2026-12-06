@@ -33,7 +33,7 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
   rightSlot,
 }) => {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 px-3.5 sm:px-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] shadow-xs">
+    <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 px-3.5 sm:px-4 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)]">
       <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
         {onBack && (
           <button
@@ -114,7 +114,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1">
       <div className="flex items-start gap-3 min-w-0">
         {icon && (
-          <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0 mt-0.5">
+          <div className="w-10 h-10 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0 mt-0.5">
             {icon}
           </div>
         )}
@@ -201,7 +201,7 @@ export const FolderCard: React.FC<FolderCardProps> = ({
     >
       <div className="flex items-start justify-between gap-3 w-full">
         <div className="flex items-start gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
             {icon || (isOpen ? <FolderOpen className="w-5 h-5" /> : <Folder className="w-5 h-5" />)}
           </div>
           <div className="min-w-0">
@@ -266,7 +266,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
 }) => {
   return (
     <div className="py-12 px-6 text-center flex flex-col items-center justify-center gap-3">
-      <div className="w-12 h-12 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-muted)]">
+      <div className="w-12 h-12 rounded-[6px] bg-[var(--bg-secondary)] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-muted)]">
         {icon || <FolderOpen className="w-6 h-6" />}
       </div>
       <div className="space-y-1 max-w-md">
@@ -277,7 +277,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         <button
           type="button"
           onClick={onAction}
-          className="mt-1 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] transition-colors cursor-pointer"
+          className="mt-1 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>{actionLabel}</span>
@@ -310,12 +310,12 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#0A0B0D]/80 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-t-2xl sm:rounded-2xl ${maxWidthClass} w-full shadow-2xl flex flex-col max-h-[92vh] sm:max-h-[90vh] overflow-hidden`}
+        className={`bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-t-[6px] sm:rounded-[6px] ${maxWidthClass} w-full flex flex-col max-h-[92vh] sm:max-h-[90vh] overflow-hidden`}
       >
         <div className="px-5 py-4 border-b border-[var(--border-color)] flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -368,9 +368,9 @@ export const FormStepHeader: React.FC<FormStepHeaderProps> = ({
               type="button"
               onClick={() => onStepClick && onStepClick(idx)}
               disabled={!onStepClick}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors min-h-[34px] ${
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-[6px] text-xs font-semibold whitespace-nowrap transition-colors min-h-[34px] ${
                 active
-                  ? 'bg-[var(--accent-color)] text-white'
+                  ? 'bg-[var(--accent-color)] text-[var(--on-accent)]'
                   : completed
                   ? 'cmms-badge-success'
                   : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)]'
@@ -397,7 +397,7 @@ export const CollapsibleFormSection: React.FC<{
 }> = ({ title, subtitle, defaultOpen = false, children }) => {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className="border border-[var(--border-color)] rounded-xl overflow-hidden bg-[var(--bg-primary)]">
+    <div className="border border-[var(--border-color)] rounded-[6px] overflow-hidden bg-[var(--bg-primary)]">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}

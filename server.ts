@@ -4,6 +4,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
+import { GoogleGenAI, Type } from '@google/genai';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
   OFFICIAL_SENDER_EMAIL,
@@ -124,6 +125,62 @@ async function startServer() {
     } catch (error: any) {
       console.error('Failed to process mass email broadcast:', error);
       return res.status(500).json({ error: error.message || 'Failed to send mass email broadcast' });
+    }
+  });
+
+  // AI-Powered OCR Photo Scanner Endpoint
+  app.post('/api/ocr-scan', async (req, res) => {
+    try {
+      const { imageBase64, mimeType } = req.body;
+      if (!imageBase64) {
+        return res.status(400).json({ error: 'imageBase64 is required' });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const imagePart = {
+        inlineData: {
+          mimeType: mimeType || 'image/jpeg',
+          data: imageBase64,
+        },
+      };
+      const promptPart = {
+        text: 'Analyze this image of industrial machinery, nameplate, parts list, or equipment. Extract all visible components, spare parts, part numbers, serial codes, and specifications. Return a JSON array where each element has: name (string), partNumber (string), specification (string), category (either "Component" or "Spare Part"), and quantity (number, default 1).',
+      };
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: { parts: [imagePart, promptPart] },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING, description: 'Name of component or spare part' },
+                partNumber: { type: Type.STRING, description: 'Part number or code' },
+                specification: { type: Type.STRING, description: 'Technical specification or details' },
+                category: { type: Type.STRING, description: 'Must be either Component or Spare Part' },
+                quantity: { type: Type.NUMBER, description: 'Estimated quantity' },
+              },
+            },
+          },
+        },
+      });
+
+      const items = JSON.parse(response.text || '[]');
+      return res.json({ items });
+    } catch (error: any) {
+      console.error('OCR scan error:', error);
+      return res.status(500).json({ error: error.message || 'Failed to process OCR scan' });
     }
   });
 

@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Boxes,
+  Camera,
   Cpu,
   MapPin,
   Package,
@@ -29,6 +30,9 @@ interface StoreScreenProps {
   onOpenMachineFolder?: (machineId: number) => void;
   onIssueStock: (payload: any) => Promise<void>;
   onReceiveStock: (payload: any) => Promise<void>;
+  onCreateComponent: (payload: any) => Promise<void>;
+  onCreateSparePart: (payload: any) => Promise<void>;
+  authedFetch?: (url: string, options?: RequestInit) => Promise<Response>;
 }
 
 export const StoreScreen: React.FC<StoreScreenProps> = ({
@@ -39,6 +43,9 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
   onOpenMachineFolder,
   onIssueStock,
   onReceiveStock,
+  onCreateComponent,
+  onCreateSparePart,
+  authedFetch,
 }) => {
   const [subTab, setSubTab] = useState<'stock' | 'issues' | 'receives' | 'alerts'>('stock');
   const [selectedPartId, setSelectedPartId] = useState<number | null>(null);
@@ -67,6 +74,124 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
     unitPrice: 0,
     invoiceNumber: '',
   });
+
+  // AI OCR Scan State
+  const [ocrModalOpen, setOcrModalOpen] = useState(false);
+  const [ocrMachineId, setOcrMachineId] = useState<number>(data.machines[0]?.id || 0);
+  const [ocrImageBase64, setOcrImageBase64] = useState<string | null>(null);
+  const [ocrMimeType, setOcrMimeType] = useState('image/jpeg');
+  const [ocrScanning, setOcrScanning] = useState(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [ocrScannedItems, setOcrScannedItems] = useState<
+    Array<{
+      id: string;
+      name: string;
+      partNumber: string;
+      specification: string;
+      category: 'Component' | 'Spare Part';
+      quantity: number;
+      status: 'pending' | 'approved' | 'rejected';
+    }>
+  >([]);
+  const [savingOcr, setSavingOcr] = useState(false);
+
+  const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setOcrMimeType(file.type || 'image/jpeg');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = reader.result as string;
+      const base64 = res.includes(',') ? res.split(',')[1] : res;
+      setOcrImageBase64(base64);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRunOcrScan = async () => {
+    if (!ocrImageBase64) {
+      setOcrError('Please upload or capture a photo first.');
+      return;
+    }
+    setOcrScanning(true);
+    setOcrError(null);
+    try {
+      const fetchFn = authedFetch || window.fetch;
+      const res = await fetchFn('/api/ocr-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: ocrImageBase64,
+          mimeType: ocrMimeType,
+        }),
+      });
+      const dataJson = await res.json();
+      if (!res.ok) {
+        throw new Error(dataJson.error || 'Failed to perform OCR scan.');
+      }
+      const rawItems = Array.isArray(dataJson.items) ? dataJson.items : [];
+      const formatted = rawItems.map((item: any, idx: number) => ({
+        id: `ocr-${Date.now()}-${idx}`,
+        name: String(item.name || 'Extracted Part'),
+        partNumber: String(item.partNumber || `PN-${Math.floor(Math.random() * 90000 + 10000)}`),
+        specification: String(item.specification || ''),
+        category: item.category === 'Component' ? 'Component' : 'Spare Part',
+        quantity: Number(item.quantity) || 1,
+        status: 'pending' as const,
+      }));
+      setOcrScannedItems(formatted);
+    } catch (err: any) {
+      setOcrError(err?.message || 'OCR recognition failed.');
+    } finally {
+      setOcrScanning(false);
+    }
+  };
+
+  const handleSaveApprovedOcrItems = async () => {
+    const approved = ocrScannedItems.filter((i) => i.status === 'approved');
+    if (approved.length === 0) {
+      setOcrError('No items approved yet. Click ✓ on items to approve before saving.');
+      return;
+    }
+    setSavingOcr(true);
+    setOcrError(null);
+    try {
+      for (const item of approved) {
+        if (item.category === 'Component') {
+          await onCreateComponent({
+            code: `COMP-${String(Date.now()).slice(-5)}`,
+            name: item.name,
+            machineId: Number(ocrMachineId) || data.machines[0]?.id || 1,
+            category: 'Mechanical',
+            specification: item.specification || item.name,
+            condition: 'Optimal',
+            nameplatePartNumber: item.partNumber,
+          });
+        } else {
+          await onCreateSparePart({
+            partNumber: item.partNumber,
+            name: item.name,
+            machineId: Number(ocrMachineId) || data.machines[0]?.id || 1,
+            category: 'Spare Part',
+            specification: item.specification || item.name,
+            installedQty: item.quantity,
+            unit: 'PCS',
+            unitCost: 50,
+            minStockLevel: 5,
+            leadTimeDays: 7,
+            lifecycleStatus: 'Active',
+          });
+        }
+      }
+      setOcrModalOpen(false);
+      setOcrScannedItems([]);
+      setOcrImageBase64(null);
+    } catch (err: any) {
+      setOcrError(err?.message || 'Failed to save approved items to inventory.');
+    } finally {
+      setSavingOcr(false);
+    }
+  };
 
   const getPart = (id: number) => data.spareParts.find((p) => p.id === id);
   const getStockForPart = (partId: number): SpareStockItem | undefined =>
@@ -273,6 +398,19 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
         icon={<Boxes className="w-5 h-5" />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOcrModalOpen(true);
+                setOcrScannedItems([]);
+                setOcrImageBase64(null);
+                setOcrError(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-soft)] hover:opacity-85 text-[var(--accent-text)] text-xs font-semibold min-h-[42px] transition-opacity cursor-pointer"
+            >
+              <Camera className="w-4 h-4" />
+              <span>Scan Photo (AI OCR)</span>
+            </button>
             <button
               type="button"
               onClick={() => openModal('issue')}
@@ -1240,6 +1378,264 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
             </div>
           )}
         </form>
+      </ModalShell>
+
+      {/* AI OCR Photo Scan & Review Modal */}
+      <ModalShell
+        isOpen={ocrModalOpen}
+        onClose={() => setOcrModalOpen(false)}
+        title="AI OCR Photo Scanner & Serial Inventory Review"
+        subtitle="Scan equipment nameplates or parts lists, associate with a Machine/Engine, and approve items serially"
+      >
+        <div className="space-y-4 max-h-[80vh] overflow-y-auto pr-1">
+          {ocrError && (
+            <div className="p-3 rounded-lg cmms-badge-critical text-xs font-medium">{ocrError}</div>
+          )}
+
+          {/* Machine & Photo Input Section */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)]">
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                Target Machine / Engine *
+              </label>
+              <select
+                value={ocrMachineId}
+                onChange={(e) => setOcrMachineId(Number(e.target.value))}
+                className="cmms-input cursor-pointer text-xs"
+              >
+                {data.machines.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.code} — {m.name} ({m.assetType || 'Machine'})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                Upload or Capture Photo *
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleImageFileChange}
+                className="text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[var(--accent-color)] file:text-white hover:file:opacity-90 cursor-pointer"
+              />
+            </div>
+          </div>
+
+          {ocrImageBase64 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[var(--text-secondary)]">Photo Preview</div>
+              <div className="relative h-36 rounded-xl overflow-hidden border border-[var(--border-color)] bg-black/5 flex items-center justify-center">
+                <img
+                  src={`data:${ocrMimeType};base64,${ocrImageBase64}`}
+                  alt="OCR Scan preview"
+                  className="max-h-full object-contain"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={ocrScanning}
+                  onClick={handleRunOcrScan}
+                  className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <Cpu className="w-4 h-4" />
+                  <span>{ocrScanning ? 'Scanning with Gemini OCR...' : 'Run AI OCR Scan'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Horizontal Serial Review Strip */}
+          {ocrScannedItems.length > 0 && (
+            <div className="space-y-3 pt-3 border-t border-[var(--border-color)]">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                    Scanned Items Serial Review ({ocrScannedItems.length})
+                  </h4>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Scroll horizontally to inspect items one by one. Select Component or Spare Part and click ✓ or ❌.
+                  </p>
+                </div>
+                <div className="text-xs font-mono-tech text-[var(--accent-text)] font-bold">
+                  Approved: {ocrScannedItems.filter((i) => i.status === 'approved').length} / {ocrScannedItems.length}
+                </div>
+              </div>
+
+              {/* Horizontal Scroll Strip */}
+              <div className="flex overflow-x-auto gap-4 py-3 px-1 snap-x no-scrollbar">
+                {ocrScannedItems.map((item, idx) => {
+                  const isApproved = item.status === 'approved';
+                  const isRejected = item.status === 'rejected';
+                  return (
+                    <div
+                      key={item.id}
+                      className={`w-72 shrink-0 snap-center rounded-xl p-4 border transition-all space-y-3 ${
+                        isApproved
+                          ? 'bg-emerald-500/10 border-emerald-500/40 dark:bg-emerald-500/10 dark:border-emerald-500/40'
+                          : isRejected
+                          ? 'bg-red-500/10 border-red-500/40 dark:bg-red-500/10 dark:border-red-500/40'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-color)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-mono-tech font-bold text-[var(--text-muted)]">
+                          Item #{String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOcrScannedItems((prev) =>
+                                prev.map((it) => (it.id === item.id ? { ...it, status: isApproved ? 'pending' : 'approved' } : it))
+                              )
+                            }
+                            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                              isApproved
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-emerald-600'
+                            }`}
+                            title="Approve (✓)"
+                          >
+                            ✓
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOcrScannedItems((prev) =>
+                                prev.map((it) => (it.id === item.id ? { ...it, status: isRejected ? 'pending' : 'rejected' } : it))
+                              )
+                            }
+                            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                              isRejected
+                                ? 'bg-red-600 text-white border-red-600'
+                                : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-red-600'
+                            }`}
+                            title="Reject (❌)"
+                          >
+                            ❌
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-semibold text-[var(--text-secondary)] mb-1">
+                          Item Name
+                        </label>
+                        <input
+                          value={item.name}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setOcrScannedItems((prev) =>
+                              prev.map((it) => (it.id === item.id ? { ...it, name: val } : it))
+                            );
+                          }}
+                          className="cmms-input text-xs py-1.5 px-2.5"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-[var(--text-secondary)] mb-1">
+                            Part / Serial #
+                          </label>
+                          <input
+                            value={item.partNumber}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setOcrScannedItems((prev) =>
+                                prev.map((it) => (it.id === item.id ? { ...it, partNumber: val } : it))
+                              );
+                            }}
+                            className="cmms-input font-mono-tech text-xs py-1.5 px-2.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-[var(--text-secondary)] mb-1">
+                            Quantity
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={item.quantity}
+                            onChange={(e) => {
+                              const val = Number(e.target.value) || 1;
+                              setOcrScannedItems((prev) =>
+                                prev.map((it) => (it.id === item.id ? { ...it, quantity: val } : it))
+                              );
+                            }}
+                            className="cmms-input font-mono-tech text-xs py-1.5 px-2.5"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-semibold text-[var(--text-secondary)] mb-1">
+                          Classification [ Component or Spare Part ]
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOcrScannedItems((prev) =>
+                                prev.map((it) => (it.id === item.id ? { ...it, category: 'Component' } : it))
+                              )
+                            }
+                            className={`py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                              item.category === 'Component'
+                                ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
+                                : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-color)]'
+                            }`}
+                          >
+                            Component
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOcrScannedItems((prev) =>
+                                prev.map((it) => (it.id === item.id ? { ...it, category: 'Spare Part' } : it))
+                              )
+                            }
+                            className={`py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                              item.category === 'Spare Part'
+                                ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
+                                : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-color)]'
+                            }`}
+                          >
+                            Spare Part
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setOcrModalOpen(false)}
+                  className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-xs font-semibold min-h-[42px] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingOcr || ocrScannedItems.filter((i) => i.status === 'approved').length === 0}
+                  onClick={handleSaveApprovedOcrItems}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold min-h-[42px] flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{savingOcr ? 'Saving to Inventory...' : `Save Approved (${ocrScannedItems.filter((i) => i.status === 'approved').length}) to Inventory`}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </ModalShell>
     </div>
   );

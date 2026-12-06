@@ -96,10 +96,8 @@ export type SuperAdminTabId =
   | 'announcements';
 
 const SUPER_ADMIN_ROLE_OPTIONS = [
-  'System Admin',
-  'Plant Manager',
   ...PLANT_ROLES,
-  'Operator',
+  'System Admin',
 ] as const;
 
 const PLAN_PRESETS: Record<
@@ -3388,8 +3386,22 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 Assigned Role
               </label>
               <select
-                value={editUserRole}
-                onChange={(e) => setEditUserRole(e.target.value)}
+                value={
+                  (SUPER_ADMIN_ROLE_OPTIONS as readonly string[]).includes(editUserRole)
+                    ? editUserRole
+                    : '__CUSTOM__'
+                }
+                onChange={(e) => {
+                  if (e.target.value === '__CUSTOM__') {
+                    setEditUserRole(
+                      (SUPER_ADMIN_ROLE_OPTIONS as readonly string[]).includes(editUserRole)
+                        ? ''
+                        : editUserRole
+                    );
+                  } else {
+                    setEditUserRole(e.target.value);
+                  }
+                }}
                 className="w-full cmms-input px-3 py-2 text-xs min-h-[42px]"
               >
                 {SUPER_ADMIN_ROLE_OPTIONS.map((r) => (
@@ -3397,7 +3409,19 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     {r}
                   </option>
                 ))}
+                <option value="__CUSTOM__">Custom (Type industry role)</option>
               </select>
+              {!(SUPER_ADMIN_ROLE_OPTIONS as readonly string[]).includes(editUserRole) && (
+                <input
+                  type="text"
+                  maxLength={80}
+                  required
+                  value={editUserRole}
+                  onChange={(e) => setEditUserRole(e.target.value)}
+                  placeholder="Enter custom industry role title"
+                  className="mt-2 w-full cmms-input px-3 py-2 text-xs min-h-[42px]"
+                />
+              )}
             </div>
 
             <div>

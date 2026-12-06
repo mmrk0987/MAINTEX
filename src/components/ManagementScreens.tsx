@@ -18,11 +18,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CUSTOM_ROLE_SENTINEL,
   Department,
   NavSectionId,
   PLANT_ROLES,
   PLANT_SHIFTS,
   PlantStateData,
+  formatRunningHours,
+  getEffectiveMachineRunningHours,
+  isAdminRoleName,
   normalizeShiftLabel,
 } from '../types.ts';
 import {
@@ -89,6 +93,10 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
 
   const activeUserRole = currentRole || data.currentUser?.role || PLANT_ROLES[0];
   const activeUserShift = normalizeShiftLabel(data.currentUser?.shift || PLANT_SHIFTS[0]);
+  const [customOwnRoleText, setCustomOwnRoleText] = useState(() =>
+    (PLANT_ROLES as readonly string[]).includes(activeUserRole) ? '' : activeUserRole
+  );
+  const [customMemberDrafts, setCustomMemberDrafts] = useState<Record<number, string>>({});
 
   const selectedDept: Department | undefined = useMemo(
     () => (selectedDeptId ? data.departments.find((d) => d.id === selectedDeptId) : undefined),
@@ -105,11 +113,13 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
     newRole: string,
     newShift?: string
   ) => {
+    const cleanedRole = newRole.trim().slice(0, 80);
+    if (!cleanedRole || cleanedRole === CUSTOM_ROLE_SENTINEL) return;
     setSwitchingId(u.id);
     const shiftToSave = newShift || u.shift || PLANT_SHIFTS[0];
-    const rlsScope = newRole === 'Plant Admin' ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED';
+    const rlsScope = isAdminRoleName(cleanedRole) ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED';
     try {
-      await onUpdateUserRole(u.id, newRole, u.departmentId ?? null, shiftToSave, rlsScope);
+      await onUpdateUserRole(u.id, cleanedRole, u.departmentId ?? null, shiftToSave, rlsScope);
       if (
         onSwitchOwnRole &&
         data.currentUser &&
@@ -314,7 +324,7 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
                 <div className="text-xs font-semibold text-[var(--text-secondary)]">
                   1. Select Operational Role (আপনার বর্তমান Role)
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                   {PLANT_ROLES.map((r) => {
                     const isSelected = activeUserRole === r;
                     return (
@@ -339,11 +349,40 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
                           {isSelected && <StatusBadge tone="success">Active</StatusBadge>}
                         </div>
                         <div className="text-[10px] font-mono-tech text-[var(--text-muted)] mt-1">
-                          {r === 'Plant Admin' ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED'}
+                          {isAdminRoleName(r) ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED'}
                         </div>
                       </button>
                     );
                   })}
+                </div>
+                <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                      Or type your custom industry role (নিজস্ব শিল্প পদবী)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={customOwnRoleText}
+                      onChange={(e) => setCustomOwnRoleText(e.target.value)}
+                      placeholder="e.g. Boiler Operator, Electrical Foreman"
+                      className="w-full cmms-input px-3 py-2 text-xs min-h-[40px]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!customOwnRoleText.trim()}
+                    onClick={async () => {
+                      const clean = customOwnRoleText.trim().slice(0, 80);
+                      if (!clean || !onSwitchOwnRole) return;
+                      await onSwitchOwnRole(clean, activeUserShift);
+                      setRoleFeedback(`Switched active role to ${clean}`);
+                      setTimeout(() => setRoleFeedback(null), 3500);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-semibold min-h-[40px] cursor-pointer shrink-0"
+                  >
+                    Apply Custom Role
+                  </button>
                 </div>
               </div>
 
@@ -467,9 +506,28 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
                               Role
                             </label>
                             <select
-                              value={u.role}
+                              value={
+                                customMemberDrafts[u.id] !== undefined
+                                  ? CUSTOM_ROLE_SENTINEL
+                                  : u.role
+                              }
                               disabled={switchingId === u.id}
-                              onChange={(e) => handleQuickRoleSelect(u, e.target.value)}
+                              onChange={(e) => {
+                                const picked = e.target.value;
+                                if (picked === CUSTOM_ROLE_SENTINEL) {
+                                  setCustomMemberDrafts((prev) => ({
+                                    ...prev,
+                                    [u.id]: PLANT_ROLES.includes(u.role as any) ? '' : u.role,
+                                  }));
+                                } else {
+                                  setCustomMemberDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[u.id];
+                                    return next;
+                                  });
+                                  handleQuickRoleSelect(u, picked);
+                                }
+                              }}
                               className="cmms-input text-xs cursor-pointer"
                             >
                               {roleOptions.map((r) => (
@@ -477,7 +535,42 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
                                   {r}
                                 </option>
                               ))}
+                              <option value={CUSTOM_ROLE_SENTINEL}>Custom role...</option>
                             </select>
+                            {customMemberDrafts[u.id] !== undefined && (
+                              <div className="mt-1.5 flex gap-1.5">
+                                <input
+                                  type="text"
+                                  maxLength={80}
+                                  value={customMemberDrafts[u.id]}
+                                  onChange={(e) =>
+                                    setCustomMemberDrafts((prev) => ({
+                                      ...prev,
+                                      [u.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Type role..."
+                                  className="flex-1 cmms-input px-2 py-1 text-xs min-h-[34px]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!customMemberDrafts[u.id]?.trim() || switchingId === u.id}
+                                  onClick={async () => {
+                                    const val = customMemberDrafts[u.id]?.trim();
+                                    if (!val) return;
+                                    await handleQuickRoleSelect(u, val);
+                                    setCustomMemberDrafts((prev) => {
+                                      const next = { ...prev };
+                                      delete next[u.id];
+                                      return next;
+                                    });
+                                  }}
+                                  className="px-2.5 rounded bg-[var(--accent-color)] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            )}
                           </div>
                           <div>
                             <label className="block text-[11px] text-[var(--text-muted)] mb-1">
@@ -551,18 +644,74 @@ export const UsersScreen: React.FC<UsersScreenProps> = ({
                               <StatusBadge tone="info">{u.rlsPolicyLevel}</StatusBadge>
                             </td>
                             <td className="py-3.5 px-4">
-                              <select
-                                value={u.role}
-                                disabled={switchingId === u.id}
-                                onChange={(e) => handleQuickRoleSelect(u, e.target.value)}
-                                className="cmms-input !h-9 text-xs font-semibold cursor-pointer"
-                              >
-                                {roleOptions.map((r) => (
-                                  <option key={r} value={r}>
-                                    {r}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="space-y-1.5">
+                                <select
+                                  value={
+                                    customMemberDrafts[u.id] !== undefined
+                                      ? CUSTOM_ROLE_SENTINEL
+                                      : u.role
+                                  }
+                                  disabled={switchingId === u.id}
+                                  onChange={(e) => {
+                                    const picked = e.target.value;
+                                    if (picked === CUSTOM_ROLE_SENTINEL) {
+                                      setCustomMemberDrafts((prev) => ({
+                                        ...prev,
+                                        [u.id]: PLANT_ROLES.includes(u.role as any) ? '' : u.role,
+                                      }));
+                                    } else {
+                                      setCustomMemberDrafts((prev) => {
+                                        const next = { ...prev };
+                                        delete next[u.id];
+                                        return next;
+                                      });
+                                      handleQuickRoleSelect(u, picked);
+                                    }
+                                  }}
+                                  className="cmms-input !h-9 text-xs font-semibold cursor-pointer"
+                                >
+                                  {roleOptions.map((r) => (
+                                    <option key={r} value={r}>
+                                      {r}
+                                    </option>
+                                  ))}
+                                  <option value={CUSTOM_ROLE_SENTINEL}>Custom role...</option>
+                                </select>
+                                {customMemberDrafts[u.id] !== undefined && (
+                                  <div className="flex gap-1">
+                                    <input
+                                      type="text"
+                                      maxLength={80}
+                                      value={customMemberDrafts[u.id]}
+                                      onChange={(e) =>
+                                        setCustomMemberDrafts((prev) => ({
+                                          ...prev,
+                                          [u.id]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Type role..."
+                                      className="w-36 cmms-input !h-8 px-2 text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={!customMemberDrafts[u.id]?.trim() || switchingId === u.id}
+                                      onClick={async () => {
+                                        const val = customMemberDrafts[u.id]?.trim();
+                                        if (!val) return;
+                                        await handleQuickRoleSelect(u, val);
+                                        setCustomMemberDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[u.id];
+                                          return next;
+                                        });
+                                      }}
+                                      className="px-2 rounded bg-[var(--accent-color)] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      Save
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -850,21 +999,89 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   onNavigate,
   onOpenMachineFolder,
 }) => {
-  const totalDowntime = data.breakdownLogs.reduce((acc, b) => acc + b.downtimeMinutes, 0);
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    return `${y}-${m}`;
+  });
+
+  // Filter or summarize logs for the selected month (YYYY-MM)
+  const monthlyBreakdowns = useMemo(() => {
+    return data.breakdownLogs.filter((b) => {
+      const d = b.reportedAt ? new Date(b.reportedAt) : new Date();
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return ym === selectedMonth;
+    });
+  }, [data.breakdownLogs, selectedMonth]);
+
+  const monthlyPurchases = useMemo(() => {
+    return data.purchaseHistory.filter((p) => {
+      const d = p.orderDate ? new Date(p.orderDate) : new Date();
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return ym === selectedMonth;
+    });
+  }, [data.purchaseHistory, selectedMonth]);
+
+  const totalDowntime = monthlyBreakdowns.reduce((acc, b) => acc + b.downtimeMinutes, 0);
   const mttrMinutes =
-    data.breakdownLogs.length > 0 ? Math.round(totalDowntime / data.breakdownLogs.length) : 0;
-  const totalOperatingHours = data.machines.reduce((acc, m) => acc + m.operatingHours, 0);
+    monthlyBreakdowns.length > 0 ? Math.round(totalDowntime / monthlyBreakdowns.length) : 0;
+  const totalOperatingHours = data.machines.reduce(
+    (acc, m) => acc + getEffectiveMachineRunningHours(m),
+    0
+  );
   const mtbfHours =
     data.breakdownLogs.length > 0
       ? Math.round(totalOperatingHours / data.breakdownLogs.length)
-      : totalOperatingHours;
+      : Math.round(totalOperatingHours);
 
   const inventoryValue = data.spareStock.reduce((acc, st) => {
     const part = data.spareParts.find((p) => p.id === st.sparePartId);
     return acc + st.quantityOnHand * (part?.unitCost || 0);
   }, 0);
 
+  const monthlySpend = monthlyPurchases.reduce((acc, p) => acc + p.totalAmount, 0);
   const totalPurchaseSpend = data.purchaseHistory.reduce((acc, p) => acc + p.totalAmount, 0);
+
+  const handleDownloadCsv = () => {
+    const csvRows = [
+      ['MAINTEX Monthly Summary Report', selectedMonth],
+      ['Company', companyName || companyCode || 'Workspace'],
+      [],
+      ['Metric', 'Value'],
+      ['Selected Month', selectedMonth],
+      ['Total Assets Tracked', data.machines.length],
+      ['Monthly Breakdowns', monthlyBreakdowns.length],
+      ['Monthly Downtime (min)', totalDowntime],
+      ['Monthly MTTR (min)', mttrMinutes],
+      ['Estimated MTBF (hrs)', mtbfHours],
+      ['MRO Store Valuation ($)', inventoryValue],
+      ['Monthly PO Spend ($)', monthlySpend],
+      ['Total PO Spend ($)', totalPurchaseSpend],
+      [],
+      ['Breakdown ID', 'Asset ID', 'Failure Mode', 'Downtime (min)', 'Status'],
+      ...monthlyBreakdowns.map((b) => [
+        b.ticketCode,
+        b.machineId,
+        `"${b.failureMode.replace(/"/g, '""')}"`,
+        b.downtimeMinutes,
+        b.status,
+      ]),
+    ];
+
+    const csvContent = 'data:text/csv;charset=utf-8,' + csvRows.map((e) => e.join(',')).join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `maintex-monthly-summary-${selectedMonth}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handlePrintPdf = () => {
+    window.print();
+  };
 
   return (
     <div className="space-y-6">
@@ -885,6 +1102,56 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         description="Live MTBF, MTTR, MRO inventory valuation, PO spend, and machine health metrics."
         icon={<BarChart3 className="w-5 h-5" />}
       />
+
+      {/* Monthly Summary Export Bar */}
+      <div className="cmms-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="p-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--accent-color)]">
+            <FileText className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-[var(--text-heading)]">
+              Downloadable Monthly Summary Report
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Select a month to export CSV spreadsheet or print official PDF summary.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <label htmlFor="report-month-picker" className="text-xs font-semibold text-[var(--text-secondary)]">
+              Month:
+            </label>
+            <input
+              id="report-month-picker"
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] text-xs font-mono-tech cursor-pointer focus:outline-none focus:border-[var(--accent-color)]"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            className="px-3.5 py-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-primary)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <FileText className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+            <span>Download CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrintPdf}
+            className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Print / PDF Report</span>
+          </button>
+        </div>
+      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="cmms-card p-5">
@@ -984,7 +1251,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                       </span>
                     </div>
                     <div className="text-xs text-[var(--text-secondary)] font-mono-tech mt-0.5 tabular-nums">
-                      Operating Hours: {m.operatingHours.toLocaleString()}h &middot; Repair Cost: $
+                      Total Running Hr: {formatRunningHours(getEffectiveMachineRunningHours(m), 1)}h &middot; Repair Cost: $
                       {mHistCost.toLocaleString()}
                     </div>
                   </div>

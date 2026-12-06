@@ -21,6 +21,7 @@ import {
   type CompanySubscriptionConfig,
   type EmailBroadcastLogItem,
   type GlobalAnnouncementItem,
+  type Machine,
   OFFICIAL_SENDER_EMAIL,
   OFFICIAL_SENDER_NAME,
   PLANT_ROLES,
@@ -31,7 +32,11 @@ import {
   type SuperAdminOverviewData,
   type UpdateRequestItem,
   computeRunningHourPmStatus,
+  getEffectiveMachineRunningHours,
+  isAdminRoleName,
   normalizeShiftLabel,
+  sanitizeAssetType,
+  sanitizePlantRole,
 } from '../types.ts';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -75,14 +80,19 @@ function toIsoString(ts: unknown): string {
 }
 
 function sanitizeRole(role?: string | null): string {
-  const valid = [
-    ...PLANT_ROLES,
-    'System Admin',
-    'Plant Manager',
-    'Operator',
-  ];
-  if (role && valid.includes(role)) return role;
-  return PLANT_ROLES[0];
+  return sanitizePlantRole(role);
+}
+
+function commitMachineElapsedHours(mch: Machine, nowMs: number = Date.now()) {
+  if (mch.status === 'Running' && mch.lastStartedAt) {
+    const startedMs = Date.parse(mch.lastStartedAt);
+    if (!Number.isNaN(startedMs) && nowMs > startedMs) {
+      const elapsedHours = (nowMs - startedMs) / 3600000;
+      mch.operatingHours =
+        Math.round(((Number(mch.operatingHours) || 0) + elapsedHours) * 10000) / 10000;
+    }
+    mch.lastStartedAt = new Date(nowMs).toISOString();
+  }
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -180,6 +190,7 @@ export async function ensureCompanyAndMemberInFirestore(params: {
   companyName: string;
   selectedRole?: string;
   selectedShift?: string;
+  starterSeed?: Partial<PlantStateData>;
 }): Promise<PlantStateData> {
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.email) {
@@ -211,10 +222,9 @@ export async function ensureCompanyAndMemberInFirestore(params: {
       'Operator';
     const role = sanitizeRole(params.selectedRole);
     const shift = normalizeShiftLabel(params.selectedShift || PLANT_SHIFTS[0]);
-    const rlsPolicyLevel =
-      role === 'Plant Admin' || role === 'System Admin'
-        ? 'FULL_RLS_SUPERUSER'
-        : 'COMPANY_RLS_SCOPED';
+    const rlsPolicyLevel = isAdminRoleName(role)
+      ? 'FULL_RLS_SUPERUSER'
+      : 'COMPANY_RLS_SCOPED';
 
     const companyRef = doc(db, 'companies', companyCode);
     const memberRef = doc(db, 'companies', companyCode, 'members', fbUser.uid);
@@ -305,8 +315,9 @@ export async function ensureCompanyAndMemberInFirestore(params: {
       }
 
       const initialWorkspaceState = buildWorkspaceArraysPayload({
+        ...(params.starterSeed || {}),
         users: [initialUser],
-        activityLogs: [initialLog],
+        activityLogs: [initialLog, ...(params.starterSeed?.activityLogs || [])],
       });
 
       try {
@@ -549,7 +560,8 @@ export async function loadPlantStateFromFirestore(
   companyCodeInput: string,
   companyNameInput?: string,
   selectedRole?: string,
-  selectedShift?: string
+  selectedShift?: string,
+  starterSeed?: Partial<PlantStateData>
 ): Promise<PlantStateData> {
   const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
   if (!companyCode) {
@@ -560,6 +572,7 @@ export async function loadPlantStateFromFirestore(
     companyName: companyNameInput || companyCode,
     selectedRole,
     selectedShift,
+    starterSeed,
   });
 
   const fbUser = auth.currentUser;
@@ -1024,17 +1037,21 @@ export async function mutatePlantWorkspaceInFirestore(
       sectionId = state.sections[0].id;
     }
     const id = nextId(state.machines);
+    const initialStatus = payload.status || 'Running';
+    const assetType = sanitizeAssetType(payload.assetType);
     state.machines.push({
       id,
       code: payload.code,
       name: payload.name,
+      assetType,
       sectionId,
       manufacturer: payload.manufacturer,
       modelNumber: payload.modelNumber,
       serialNumber: payload.serialNumber,
       criticality: payload.criticality || 'High',
-      status: payload.status || 'Running',
+      status: initialStatus,
       operatingHours: Math.max(0, Number(payload.operatingHours) || 0),
+      lastStartedAt: initialStatus === 'Running' ? new Date().toISOString() : null,
       healthScore: 100,
       installedDate: payload.installedDate || new Date().toISOString().slice(0, 10),
     });
@@ -1045,7 +1062,7 @@ export async function mutatePlantWorkspaceInFirestore(
       'Assets',
       'REGISTERED_MACHINE',
       payload.code,
-      `Registered machine ${payload.name}`,
+      `Registered ${assetType.toLowerCase()} ${payload.name}`,
       activeCode
     );
   } else if (
@@ -1057,11 +1074,15 @@ export async function mutatePlantWorkspaceInFirestore(
     const id = Number(parts[parts.length - 2]) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
+      const nowIso = new Date().toISOString();
       const nextHr = Math.max(0, Number(payload.operatingHours) || 0);
-      mch.operatingHours = nextHr;
+      mch.operatingHours = Math.round(nextHr * 10000) / 10000;
+      if (mch.status === 'Running') {
+        mch.lastStartedAt = nowIso;
+      }
       state.preventiveSchedules.forEach((pm) => {
         if (pm.machineId === mch.id) {
-          const st = computeRunningHourPmStatus(pm, nextHr);
+          const st = computeRunningHourPmStatus(pm, mch.operatingHours);
           pm.complianceStatus = st.complianceStatus;
         }
       });
@@ -1076,29 +1097,76 @@ export async function mutatePlantWorkspaceInFirestore(
         activeCode
       );
     }
+  } else if (
+    url.startsWith('/api/machines/') &&
+    url.endsWith('/status') &&
+    method === 'PATCH'
+  ) {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const mch = state.machines.find((m) => m.id === id);
+    if (mch) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      if (mch.status === 'Running') {
+        commitMachineElapsedHours(mch, nowMs);
+      }
+      const nextStatus = String(payload.status || 'Stopped');
+      mch.status = nextStatus;
+      mch.lastStartedAt = nextStatus === 'Running' ? nowIso : null;
+      state.preventiveSchedules.forEach((pm) => {
+        if (pm.machineId === mch.id) {
+          const st = computeRunningHourPmStatus(pm, mch.operatingHours);
+          pm.complianceStatus = st.complianceStatus;
+        }
+      });
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        'Plant Operator',
+        'Assets',
+        'UPDATED_MACHINE_STATUS',
+        mch.code,
+        `Switched ${mch.name} status to ${nextStatus} (${mch.operatingHours.toFixed(1)} hr)`,
+        activeCode
+      );
+    }
   } else if (url.startsWith('/api/machines/') && method === 'PATCH') {
     const id = Number(url.split('/').pop()) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       if (payload.code !== undefined) mch.code = String(payload.code);
       if (payload.name !== undefined) mch.name = String(payload.name);
+      if (payload.assetType !== undefined) mch.assetType = sanitizeAssetType(payload.assetType);
       if (payload.sectionId !== undefined) mch.sectionId = Number(payload.sectionId) || mch.sectionId;
       if (payload.manufacturer !== undefined) mch.manufacturer = String(payload.manufacturer);
       if (payload.modelNumber !== undefined) mch.modelNumber = String(payload.modelNumber);
       if (payload.serialNumber !== undefined) mch.serialNumber = String(payload.serialNumber);
       if (payload.criticality !== undefined) mch.criticality = String(payload.criticality);
-      if (payload.status !== undefined) mch.status = String(payload.status);
+      if (payload.status !== undefined && String(payload.status) !== mch.status) {
+        if (mch.status === 'Running') {
+          commitMachineElapsedHours(mch, nowMs);
+        }
+        mch.status = String(payload.status);
+        mch.lastStartedAt = mch.status === 'Running' ? nowIso : null;
+      }
       if (payload.installedDate !== undefined) mch.installedDate = String(payload.installedDate);
       if (payload.healthScore !== undefined) mch.healthScore = Number(payload.healthScore) || mch.healthScore;
       if (payload.operatingHours !== undefined) {
         mch.operatingHours = Math.max(0, Number(payload.operatingHours) || 0);
-        state.preventiveSchedules.forEach((pm) => {
-          if (pm.machineId === mch.id) {
-            const st = computeRunningHourPmStatus(pm, mch.operatingHours);
-            pm.complianceStatus = st.complianceStatus;
-          }
-        });
+        if (mch.status === 'Running') {
+          mch.lastStartedAt = nowIso;
+        }
       }
+      const effectiveHr = getEffectiveMachineRunningHours(mch, nowMs);
+      state.preventiveSchedules.forEach((pm) => {
+        if (pm.machineId === mch.id) {
+          const st = computeRunningHourPmStatus(pm, effectiveHr);
+          pm.complianceStatus = st.complianceStatus;
+        }
+      });
       appendWorkspaceLog(
         state,
         actorEmail,
@@ -1106,7 +1174,7 @@ export async function mutatePlantWorkspaceInFirestore(
         'Assets',
         'UPDATED_MACHINE',
         mch.code,
-        `Updated machine ${mch.name}`,
+        `Updated ${(mch.assetType || 'Machine').toLowerCase()} ${mch.name}`,
         activeCode
       );
     }
@@ -1150,6 +1218,7 @@ export async function mutatePlantWorkspaceInFirestore(
       specification: payload.specification,
       condition: payload.condition || 'Optimal',
       installedDate: payload.installedDate || new Date().toISOString().slice(0, 10),
+      nameplatePartNumber: payload.nameplatePartNumber ? String(payload.nameplatePartNumber) : '',
     });
     appendWorkspaceLog(
       state,
@@ -1172,6 +1241,7 @@ export async function mutatePlantWorkspaceInFirestore(
       if (payload.specification !== undefined) comp.specification = String(payload.specification);
       if (payload.condition !== undefined) comp.condition = String(payload.condition);
       if (payload.installedDate !== undefined) comp.installedDate = String(payload.installedDate);
+      if (payload.nameplatePartNumber !== undefined) comp.nameplatePartNumber = String(payload.nameplatePartNumber);
       appendWorkspaceLog(
         state,
         actorEmail,
@@ -1220,6 +1290,8 @@ export async function mutatePlantWorkspaceInFirestore(
       unitCost: Number(payload.unitCost) || 0,
       minStockLevel: Number(payload.minStockLevel) || 5,
       leadTimeDays: Number(payload.leadTimeDays) || 7,
+      lifecycleStatus: payload.lifecycleStatus || 'Active',
+      replacementPartNumber: payload.replacementPartNumber ? String(payload.replacementPartNumber) : '',
     });
     const stockId = nextId(state.spareStock);
     const initialStock = Number(payload.initialStock) || 0;
@@ -1279,6 +1351,12 @@ export async function mutatePlantWorkspaceInFirestore(
       }
       if (payload.leadTimeDays !== undefined) {
         sp.leadTimeDays = Math.max(0, Number(payload.leadTimeDays) || 0);
+      }
+      if (payload.lifecycleStatus !== undefined) {
+        sp.lifecycleStatus = payload.lifecycleStatus;
+      }
+      if (payload.replacementPartNumber !== undefined) {
+        sp.replacementPartNumber = String(payload.replacementPartNumber);
       }
 
       const st = state.spareStock.find((s) => s.sparePartId === id);
@@ -1370,7 +1448,11 @@ export async function mutatePlantWorkspaceInFirestore(
     });
     const mch = state.machines.find((m) => m.id === targetMachineId);
     if (mch) {
+      if (mch.status === 'Running') {
+        commitMachineElapsedHours(mch);
+      }
       mch.status = 'Breakdown';
+      mch.lastStartedAt = null;
       mch.healthScore = 65;
     }
     appendWorkspaceLog(
@@ -1390,9 +1472,13 @@ export async function mutatePlantWorkspaceInFirestore(
       bd.status = payload.status;
       bd.actionTaken = payload.actionTaken || bd.actionTaken;
       if (payload.status === 'Resolved') {
-        bd.resolvedAt = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        bd.resolvedAt = nowIso;
         const mch = state.machines.find((m) => m.id === bd.machineId);
         if (mch) {
+          if (mch.status !== 'Running') {
+            mch.lastStartedAt = nowIso;
+          }
           mch.status = 'Running';
           mch.healthScore = 95;
         }
@@ -1445,17 +1531,39 @@ export async function mutatePlantWorkspaceInFirestore(
       activeCode
     );
   } else if (url === '/api/preventive-schedules' && method === 'POST') {
+    const nowMs = Date.now();
     const id = nextId(state.preventiveSchedules);
     const targetMachineId = Number(payload.machineId) || 0;
     const mch = state.machines.find((m) => m.id === targetMachineId);
+    const effectiveHr = mch ? getEffectiveMachineRunningHours(mch, nowMs) : 0;
+    const existingForMachine = state.preventiveSchedules.filter(
+      (p) => p.machineId === targetMachineId
+    );
+    const nextCounterNum =
+      Number(payload.counterNumber) > 0
+        ? Number(payload.counterNumber)
+        : Math.max(
+            existingForMachine.length,
+            existingForMachine.reduce((mx, p) => Math.max(mx, Number(p.counterNumber) || 0), 0)
+          ) + 1;
     const intervalHours = Math.max(1, Number(payload.intervalHours) || 500);
-    const nextDueRunningHr =
-      payload.nextDueRunningHr !== undefined && payload.nextDueRunningHr !== ''
-        ? Math.max(0, Number(payload.nextDueRunningHr) || 0)
-        : (mch?.operatingHours || 0) + intervalHours;
+    const hasRemaining =
+      payload.remainingHours !== undefined &&
+      payload.remainingHours !== '' &&
+      Number.isFinite(Number(payload.remainingHours));
+    const nextDueRunningHr = hasRemaining
+      ? Math.round((effectiveHr + Number(payload.remainingHours)) * 10000) / 10000
+      : payload.nextDueRunningHr !== undefined && payload.nextDueRunningHr !== ''
+      ? Math.max(0, Number(payload.nextDueRunningHr) || 0)
+      : Math.round((effectiveHr + intervalHours) * 10000) / 10000;
+    const scheduleCode =
+      payload.scheduleCode && String(payload.scheduleCode).trim()
+        ? String(payload.scheduleCode).trim()
+        : `Counter ${nextCounterNum}`;
     const newSchedule = {
       id,
-      scheduleCode: payload.scheduleCode,
+      scheduleCode,
+      counterNumber: nextCounterNum,
       machineId: targetMachineId,
       title: payload.title,
       frequency: payload.frequency || `Every ${intervalHours} hr`,
@@ -1467,7 +1575,7 @@ export async function mutatePlantWorkspaceInFirestore(
       estimatedHours: Number(payload.estimatedHours) || 4,
       complianceStatus: 'On Schedule',
     };
-    const pmStatus = computeRunningHourPmStatus(newSchedule, mch?.operatingHours || 0);
+    const pmStatus = computeRunningHourPmStatus(newSchedule, effectiveHr);
     newSchedule.complianceStatus = pmStatus.complianceStatus;
     state.preventiveSchedules.push(newSchedule);
     appendWorkspaceLog(
@@ -1476,8 +1584,8 @@ export async function mutatePlantWorkspaceInFirestore(
       'Reliability Engineer',
       'Maintenance',
       'CREATED_PM_SCHEDULE',
-      payload.scheduleCode,
-      `Scheduled PM "${payload.title}" (${intervalHours} hr interval)`,
+      scheduleCode,
+      `Created maintenance counter "${payload.title}" (${intervalHours} hr interval)`,
       activeCode
     );
   } else if (
@@ -1489,13 +1597,22 @@ export async function mutatePlantWorkspaceInFirestore(
     const id = Number(parts[parts.length - 2]) || 0;
     const pm = state.preventiveSchedules.find((s) => s.id === id);
     if (pm) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const mch = state.machines.find((m) => m.id === pm.machineId);
+      if (mch && mch.status === 'Running') {
+        commitMachineElapsedHours(mch, nowMs);
+      }
+      const currentTotalHr = mch ? Number(mch.operatingHours) || 0 : 0;
       const completionHr =
         payload.runningHrAtCompletion !== undefined && payload.runningHrAtCompletion !== ''
           ? Math.max(0, Number(payload.runningHrAtCompletion) || 0)
-          : mch?.operatingHours || 0;
+          : currentTotalHr;
       if (mch && completionHr > mch.operatingHours) {
-        mch.operatingHours = completionHr;
+        mch.operatingHours = Math.round(completionHr * 10000) / 10000;
+        if (mch.status === 'Running') {
+          mch.lastStartedAt = nowIso;
+        }
       }
 
       const partsUsedArr: { sparePartId: number; qty: number }[] = Array.isArray(payload.partsUsed)
@@ -1516,7 +1633,7 @@ export async function mutatePlantWorkspaceInFirestore(
         const st = state.spareStock.find((s) => s.sparePartId === spId);
         if (st) {
           st.quantityOnHand = Math.max(0, st.quantityOnHand - qty);
-          st.lastCountedAt = new Date().toISOString();
+          st.lastCountedAt = nowIso;
           if (st.quantityOnHand <= st.reorderPoint) {
             state.lowStockAlerts.unshift({
               id: nextId(state.lowStockAlerts),
@@ -1525,7 +1642,7 @@ export async function mutatePlantWorkspaceInFirestore(
               thresholdQty: st.reorderPoint,
               severity: st.quantityOnHand === 0 ? 'Critical' : 'Warning',
               alertStatus: 'Active',
-              triggeredAt: new Date().toISOString(),
+              triggeredAt: nowIso,
             });
           }
         }
@@ -1535,7 +1652,7 @@ export async function mutatePlantWorkspaceInFirestore(
         partSummaries.push(String(payload.partsUsedText).trim());
       }
 
-      const today = new Date().toISOString().slice(0, 10);
+      const today = nowIso.slice(0, 10);
       const eventDate = payload.eventDate || today;
       const technician = payload.technician || pm.assignedEngineer || actorEmail;
 
@@ -1543,25 +1660,27 @@ export async function mutatePlantWorkspaceInFirestore(
         id: nextId(state.machineHistory),
         machineId: pm.machineId,
         eventType: 'Scheduled Maintenance',
+        counterName: pm.title,
         summary: `Completed ${pm.scheduleCode}: ${pm.title}`,
         partsReplaced: partSummaries.length > 0 ? partSummaries.join(', ') : 'None recorded',
         technician,
         costIncurred: totalPartCost,
         eventDate,
-        runningHrAtCompletion: completionHr,
+        completedAt: nowIso,
+        runningHrAtCompletion: Math.round(completionHr * 10) / 10,
         notes: payload.notes ? String(payload.notes) : '',
         scheduleId: pm.id,
       });
 
       const intervalHr = Number(pm.intervalHours) > 0 ? Number(pm.intervalHours) : 500;
-      pm.lastCompletedRunningHr = completionHr;
-      pm.lastCompletedAt = new Date().toISOString();
-      pm.nextDueRunningHr = completionHr + intervalHr;
+      const anchorTotalHr = mch ? Number(mch.operatingHours) || 0 : completionHr;
+      pm.lastCompletedRunningHr = Math.round(completionHr * 10) / 10;
+      pm.lastCompletedAt = nowIso;
+      pm.nextDueRunningHr = Math.round((anchorTotalHr + intervalHr) * 10000) / 10000;
 
-      const machineCurrentHr = mch?.operatingHours ?? completionHr;
       state.preventiveSchedules.forEach((sched) => {
         if (sched.machineId === pm.machineId) {
-          const st = computeRunningHourPmStatus(sched, machineCurrentHr);
+          const st = computeRunningHourPmStatus(sched, anchorTotalHr);
           sched.complianceStatus = st.complianceStatus;
         }
       });
@@ -1573,7 +1692,7 @@ export async function mutatePlantWorkspaceInFirestore(
         'Maintenance',
         'COMPLETED_PM_SCHEDULE',
         pm.scheduleCode,
-        `Completed ${pm.title} at ${completionHr} hr; next due at ${pm.nextDueRunningHr} hr`,
+        `Completed ${pm.title} at ${completionHr.toFixed(1)} hr; counter reset to ${intervalHr} hr`,
         activeCode
       );
     }
@@ -1581,7 +1700,12 @@ export async function mutatePlantWorkspaceInFirestore(
     const id = Number(url.split('/').pop()) || 0;
     const pm = state.preventiveSchedules.find((s) => s.id === id);
     if (pm) {
+      const nowMs = Date.now();
+      const mch = state.machines.find((m) => m.id === (Number(payload.machineId) || pm.machineId));
+      const effectiveHr = mch ? getEffectiveMachineRunningHours(mch, nowMs) : 0;
+
       if (payload.scheduleCode !== undefined) pm.scheduleCode = String(payload.scheduleCode);
+      if (payload.counterNumber !== undefined) pm.counterNumber = Number(payload.counterNumber) || pm.counterNumber;
       if (payload.machineId !== undefined) pm.machineId = Number(payload.machineId) || pm.machineId;
       if (payload.title !== undefined) pm.title = String(payload.title);
       if (payload.intervalHours !== undefined) {
@@ -1590,7 +1714,14 @@ export async function mutatePlantWorkspaceInFirestore(
       } else if (payload.frequency !== undefined) {
         pm.frequency = String(payload.frequency);
       }
-      if (payload.nextDueRunningHr !== undefined) {
+      if (
+        payload.remainingHours !== undefined &&
+        payload.remainingHours !== '' &&
+        Number.isFinite(Number(payload.remainingHours))
+      ) {
+        pm.nextDueRunningHr =
+          Math.round((effectiveHr + Number(payload.remainingHours)) * 10000) / 10000;
+      } else if (payload.nextDueRunningHr !== undefined) {
         pm.nextDueRunningHr = Math.max(0, Number(payload.nextDueRunningHr) || 0);
       }
       if (payload.assignedEngineer !== undefined) pm.assignedEngineer = String(payload.assignedEngineer);
@@ -1600,8 +1731,7 @@ export async function mutatePlantWorkspaceInFirestore(
       }
       if (payload.notes !== undefined) pm.notes = String(payload.notes);
 
-      const mch = state.machines.find((m) => m.id === pm.machineId);
-      const st = computeRunningHourPmStatus(pm, mch?.operatingHours || 0);
+      const st = computeRunningHourPmStatus(pm, effectiveHr);
       pm.complianceStatus = st.complianceStatus;
 
       appendWorkspaceLog(
@@ -1611,7 +1741,7 @@ export async function mutatePlantWorkspaceInFirestore(
         'Maintenance',
         'UPDATED_PM_SCHEDULE',
         pm.scheduleCode,
-        `Updated schedule "${pm.title}"`,
+        `Updated maintenance counter "${pm.title}"`,
         activeCode
       );
     }

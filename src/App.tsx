@@ -1,59 +1,51 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   BarChart3,
-  BookOpen,
-  Boxes,
+  Bell,
   Building2,
   Camera,
-  CheckCircle2,
-  ChevronsUpDown,
-  ClipboardList,
+  ChevronDown,
   CloudUpload,
   Cpu,
-  Download,
-  FileText,
-  FolderTree,
-  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
   Mail,
   Megaphone,
   Menu,
-  MessageSquarePlus,
   Moon,
-  MoreHorizontal,
+  Package,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Search,
-  ShieldAlert,
-  ShieldCheck,
-  Smartphone,
+  Settings,
   Sun,
-  UserCheck,
   UserPlus,
-  Users,
-  Wrench,
   X,
 } from 'lucide-react';
 import { AuthProvider, formatCompanyCode, useAuth } from './context/AuthContext.tsx';
 import {
+  CUSTOM_ROLE_SENTINEL,
   CompanyDirectoryItem,
   NavSectionId,
+  ONBOARDING_SHIFTS,
+  OnboardingRole,
+  OnboardingShift,
   PLANT_ROLES,
   PLANT_SHIFTS,
   PlantStateData,
   SUPER_ADMIN_EMAILS,
   UpdateRequestItem,
+  computeRunningHourPmStatus,
+  getEffectiveMachineRunningHours,
   normalizeShiftLabel,
+  toOnboardingShiftCode,
 } from './types.ts';
 import { DashboardScreen } from './components/DashboardScreen.tsx';
 import { AssetFolderSelection, AssetsScreen } from './components/AssetsScreen.tsx';
-import { MaintenanceScreen } from './components/MaintenanceScreen.tsx';
-import { ComplaintsScreen } from './components/ComplaintsScreen.tsx';
+import { AlertsScreen } from './components/AlertsScreen.tsx';
 import { StoreScreen } from './components/StoreScreen.tsx';
 import { ProcurementScreen } from './components/ProcurementScreen.tsx';
 import {
@@ -66,21 +58,21 @@ import { InstructionsBookScreen } from './components/InstructionsBookScreen.tsx'
 import {
   CompanyScreenshotModal,
   UpdateRequestsScreen,
-  downloadCompanyCardPng,
   findSimilarCompanies,
 } from './components/CompanyPortalScreens.tsx';
 import { SuperAdminPanel } from './components/SuperAdminPanel.tsx';
+import { OnboardingScreen } from './components/OnboardingScreen.tsx';
 import {
-  CollapsibleFormSection,
   ModalShell,
   StatusBadge,
 } from './components/ui/CmmsPrimitives.tsx';
 import {
   buildLocalCompaniesDirectory,
+  buildSeedPlantState,
   isRetiredOrDeletedCompany,
   saveLocalPlantState,
 } from './lib/clientFallbackStore.ts';
-import { formatFirestoreErrorForUi } from './lib/firebase.ts';
+import { auth, formatFirestoreErrorForUi } from './lib/firebase.ts';
 import {
   CompanyLookupMatch,
   deleteCompanyFromFirestore,
@@ -93,6 +85,13 @@ import {
   submitForgotCompanyCodeRequestInFirestore,
   subscribeToPlantWorkspace,
 } from './lib/firestoreStore.ts';
+import {
+  AppLanguage,
+  ONBOARDING_COPY,
+  detectInitialLanguage,
+  persistLanguage,
+} from './lib/onboardingI18n.ts';
+import { DASHBOARD_COPY, ShellNavKey } from './lib/dashboardI18n.ts';
 
 const INITIAL_EMPTY_STATE: PlantStateData = {
   updateRequests: [],
@@ -119,44 +118,17 @@ const INITIAL_EMPTY_STATE: PlantStateData = {
   syncedAt: new Date().toISOString(),
 };
 
-type NavGroupId = 'Overview' | 'Plant Hierarchy' | 'Inventory & Supply' | 'Governance & Docs' | 'Support';
-
-const NAV_ITEMS: {
-  id: NavSectionId;
-  label: string;
-  group: NavGroupId;
-  icon: React.FC<any>;
+const SIDEBAR_ITEMS: {
+  id: ShellNavKey;
+  icon: React.FC<{ className?: string; strokeWidth?: number }>;
 }[] = [
-  { id: 'dashboard', label: 'Dashboard', group: 'Overview', icon: LayoutDashboard },
-  { id: 'companies', label: 'Super Admin Panel', group: 'Overview', icon: ShieldCheck },
-  { id: 'assets', label: 'Asset Hierarchy', group: 'Plant Hierarchy', icon: Cpu },
-  { id: 'maintenance', label: 'Maintenance', group: 'Plant Hierarchy', icon: Wrench },
-  { id: 'complaints', label: 'Complaints', group: 'Plant Hierarchy', icon: ShieldAlert },
-  { id: 'store', label: 'Store & Inventory', group: 'Inventory & Supply', icon: Boxes },
-  { id: 'procurement', label: 'Procurement', group: 'Inventory & Supply', icon: ClipboardList },
-  { id: 'users', label: 'Departments & Crew', group: 'Governance & Docs', icon: Users },
-  { id: 'reports', label: 'Reports & Analytics', group: 'Governance & Docs', icon: BarChart3 },
-  { id: 'documents', label: 'Documents', group: 'Governance & Docs', icon: FileText },
-  { id: 'activity', label: 'Activity Log', group: 'Governance & Docs', icon: Activity },
-  { id: 'update-requests', label: 'Update Requests', group: 'Support', icon: MessageSquarePlus },
-  { id: 'instructions', label: 'Instructions Book', group: 'Support', icon: BookOpen },
+  { id: 'dashboard', icon: LayoutDashboard },
+  { id: 'assets', icon: Cpu },
+  { id: 'store', icon: Package },
+  { id: 'alerts', icon: Bell },
+  { id: 'reports', icon: BarChart3 },
+  { id: 'settings', icon: Settings },
 ];
-
-const NAV_GROUPS: NavGroupId[] = [
-  'Overview',
-  'Plant Hierarchy',
-  'Inventory & Supply',
-  'Governance & Docs',
-  'Support',
-];
-
-const ROLE_DESCRIPTIONS: Record<string, string> = {
-  'Plant Admin': 'Full factory setup, users, departments & all modules',
-  'Maintenance Engineer': 'Breakdowns, PM schedules, repairs & machine history',
-  'Production Supervisor': 'Daily machine inspections, floor monitoring & maintenance coordination',
-  'Store Keeper': 'Catalog spare parts, issue stock & receive GRN',
-  'Procurement Officer': 'Purchase requisitions, approvals & PO tracking',
-};
 
 const SCREENSHOT_ACK_PREFIX = 'cmms_screenshot_ack_v1_';
 
@@ -196,7 +168,6 @@ function FactoryMaintenanceShell() {
     updateWorkspaceProfile,
     removeSavedCompanyProfile,
     signInWithGoogleAccountSelector,
-    signInDirectWithGmail,
     switchGmailAccount,
     logoutCompany,
     logout,
@@ -212,7 +183,13 @@ function FactoryMaintenanceShell() {
     } catch {
       // ignore
     }
-    return 'light';
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: light)').matches
+    ) {
+      return 'light';
+    }
+    return 'dark';
   });
 
   useEffect(() => {
@@ -227,7 +204,12 @@ function FactoryMaintenanceShell() {
     }
   }, [theme]);
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 768 && window.innerWidth < 1024;
+    }
+    return false;
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [plantData, setPlantData] = useState<PlantStateData>(INITIAL_EMPTY_STATE);
   const [syncing, setSyncing] = useState(false);
@@ -235,39 +217,83 @@ function FactoryMaintenanceShell() {
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [showInlineCompanyForm, setShowInlineCompanyForm] = useState(false);
   const [showCompanyModal, setShowCompanyModal] = useState(false);
-  const [showLoginGuideModal, setShowLoginGuideModal] = useState(false);
   const [showScreenshotModal, setShowScreenshotModal] = useState(false);
   const [screenshotTarget, setScreenshotTarget] = useState<{
     companyName: string;
     companyCode: string;
   } | null>(null);
-  const [customGmailHint, setCustomGmailHint] = useState('');
-  const [showMoreModal, setShowMoreModal] = useState(false);
+  const [alertsDropdownOpen, setAlertsDropdownOpen] = useState(false);
 
-  // Global Quick Search
+  // Global Quick Search & Alerts Dropdown outside-click + "/" keyboard shortcut
   const [globalQuery, setGlobalQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const alertsBellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
         setSearchFocused(false);
       }
+      if (alertsBellRef.current && !alertsBellRef.current.contains(e.target as Node)) {
+        setAlertsDropdownOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  // Login Screen / Landing Home Page form states (Sign In / Sign Up / Forgot Code)
-  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
-  const [loginCompanyName, setLoginCompanyName] = useState('');
-  const [loginCompanyCode, setLoginCompanyCode] = useState('');
-  const [loginRole, setLoginRole] = useState(workspaceProfile.selectedRole || PLANT_ROLES[0]);
-  const [loginShift, setLoginShift] = useState(workspaceProfile.selectedShift || PLANT_SHIFTS[0]);
-  const [loginValidationMsg, setLoginValidationMsg] = useState<string | null>(null);
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toLowerCase();
+        if (
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchFocused(true);
+      } else if (e.key === 'Escape') {
+        setSearchFocused(false);
+        setAlertsDropdownOpen(false);
+        if (document.activeElement === searchInputRef.current) {
+          searchInputRef.current?.blur();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
-  // Forgot Company Code state
+  // Bilingual session state (auto-matched to browser language, toggleable at top-right)
+  const [language, setLanguage] = useState<AppLanguage>(() => detectInitialLanguage());
+  useEffect(() => {
+    document.documentElement.lang = language;
+    persistLanguage(language);
+  }, [language]);
+
+  // Streamlined 3-field Onboarding state
+  const [onboardingCompanyCode, setOnboardingCompanyCode] = useState('');
+  const [onboardingRole, setOnboardingRole] = useState<OnboardingRole>(() => {
+    const saved = (workspaceProfile.selectedRole || '').trim();
+    return saved && saved !== CUSTOM_ROLE_SENTINEL ? saved : PLANT_ROLES[0];
+  });
+  const [onboardingShift, setOnboardingShift] = useState<OnboardingShift>(() =>
+    toOnboardingShiftCode(workspaceProfile.selectedShift)
+  );
+  const [onboardingSubmitting, setOnboardingSubmitting] = useState(false);
+  const [onboardingInlineError, setOnboardingInlineError] = useState<string | null>(null);
+  const [onboardingCompanyCodeError, setOnboardingCompanyCodeError] = useState<string | null>(null);
+  const [onboardingRoleError, setOnboardingRoleError] = useState<string | null>(null);
+
+  // Forgot Company Code state (inside Help Modal)
   const [forgotCompanyName, setForgotCompanyName] = useState('');
   const [forgotNote, setForgotNote] = useState('');
   const [forgotMatchedCompany, setForgotMatchedCompany] = useState<CompanyLookupMatch | null>(null);
@@ -281,7 +307,17 @@ function FactoryMaintenanceShell() {
   const [modalCompanyName, setModalCompanyName] = useState(workspaceProfile.companyName);
   const [modalCompanyCode, setModalCompanyCode] = useState(workspaceProfile.companyCode);
   const [modalRole, setModalRole] = useState(workspaceProfile.selectedRole || PLANT_ROLES[0]);
+  const [modalCustomRoleMode, setModalCustomRoleMode] = useState<boolean>(() => {
+    const r = workspaceProfile.selectedRole || PLANT_ROLES[0];
+    return !(PLANT_ROLES as readonly string[]).includes(r);
+  });
   const [modalShift, setModalShift] = useState(workspaceProfile.selectedShift || PLANT_SHIFTS[0]);
+
+  const initModalRole = useCallback((nextRole: string) => {
+    const clean = (nextRole || '').trim() || PLANT_ROLES[0];
+    setModalRole(clean);
+    setModalCustomRoleMode(!(PLANT_ROLES as readonly string[]).includes(clean));
+  }, []);
 
   const isWebsiteSuperAdmin = Boolean(
     user?.email &&
@@ -628,6 +664,7 @@ function FactoryMaintenanceShell() {
     companyCode?: string;
     role?: string;
     shift?: string;
+    starterSeed?: Partial<PlantStateData>;
   }) => {
     const targetCode = formatCompanyCode(
       updates.companyCode ?? updates.companyName ?? workspaceProfile.companyCode
@@ -660,7 +697,8 @@ function FactoryMaintenanceShell() {
         targetCode,
         targetName,
         targetRole,
-        targetShift
+        targetShift,
+        updates.starterSeed
       );
       updateWorkspaceProfile({
         companyName: targetName,
@@ -684,11 +722,10 @@ function FactoryMaintenanceShell() {
     logoutCompany();
     setPlantData(INITIAL_EMPTY_STATE);
     setApiError(null);
-    setLoginCompanyName('');
-    setLoginCompanyCode('');
     setModalCompanyName('');
     setModalCompanyCode('');
-    setLoginValidationMsg(null);
+    setOnboardingInlineError(null);
+    setOnboardingCompanyCodeError(null);
     setForgotMatchedCompany(null);
     setForgotLookupMsg(null);
     setForgotSuccessMsg(null);
@@ -696,20 +733,14 @@ function FactoryMaintenanceShell() {
     setShowCompanyModal(false);
     setMobileMenuOpen(false);
     setAssetFocus(null);
-    setAuthMode('signin');
     setActiveNav('dashboard');
   };
 
-  useEffect(() => {
-    if ((!user || !workspaceProfile.companyCode) && authMode === 'forgot' && isFirebaseAuthenticated) {
-      void fetchMyForgotCodeRequestsFromFirestore().then(setMyForgotRequests);
-    }
-  }, [user, workspaceProfile.companyCode, authMode, isFirebaseAuthenticated]);
-
   const handleCheckValidCompanyForForgotCode = async () => {
+    const helpCopy = ONBOARDING_COPY[language].helpModal;
     const trimmedName = forgotCompanyName.trim();
     if (!trimmedName) {
-      setForgotLookupMsg('Please enter your Company / Factory Name first.');
+      setForgotLookupMsg(helpCopy.emptyCompanyNameError);
       setForgotMatchedCompany(null);
       return;
     }
@@ -730,11 +761,7 @@ function FactoryMaintenanceShell() {
       ];
       const match = await lookupValidCompanyInFirestore(trimmedName, localKnown);
       if (!match) {
-        setForgotLookupMsg(
-          isFirestoreReadyForAuth()
-            ? 'No valid existing company profile matched that name. Please verify the spelling or go to Sign Up to create a new company.'
-            : 'Gmail verification is required to verify existing companies in Cloud Firestore.'
-        );
+        setForgotLookupMsg(helpCopy.noCompanyFoundError);
         return;
       }
       setForgotMatchedCompany(match);
@@ -750,8 +777,9 @@ function FactoryMaintenanceShell() {
   };
 
   const handleSubmitForgotCodeRequest = async () => {
+    const helpCopy = ONBOARDING_COPY[language].helpModal;
     if (!forgotMatchedCompany) {
-      setForgotLookupMsg('Please verify a valid existing company first.');
+      setForgotLookupMsg(helpCopy.noCompanyFoundError);
       return;
     }
     setForgotSubmitting(true);
@@ -762,20 +790,20 @@ function FactoryMaintenanceShell() {
         await signInWithGoogleAccountSelector();
       }
       if (!isFirestoreReadyForAuth()) {
-        setForgotLookupMsg('Please complete Google Gmail verification to send a code recovery request.');
+        setForgotLookupMsg(ONBOARDING_COPY[language].validation.signInCancelled);
         return;
       }
       const created = await submitForgotCompanyCodeRequestInFirestore({
         companyCode: forgotMatchedCompany.companyCode,
         companyName: forgotMatchedCompany.companyName,
-        requesterRole: loginRole,
+        requesterRole: onboardingRole,
         note:
           forgotNote.trim() ||
-          `Requesting Company Access Code recovery for ${forgotMatchedCompany.companyName} (${loginRole}).`,
+          `Requesting Company Access Code recovery for ${forgotMatchedCompany.companyName} (${onboardingRole}).`,
       });
       setMyForgotRequests((prev) => [created, ...prev]);
       setForgotSuccessMsg(
-        `Forgot Code Request (${created.requestCode}) submitted for ${forgotMatchedCompany.companyName}. Super Admin / Plant Admin will review and reply here.`
+        `${helpCopy.requestSubmittedPrefix} ${created.requestCode} (${forgotMatchedCompany.companyName})`
       );
       setForgotNote('');
     } catch (err: any) {
@@ -911,67 +939,154 @@ function FactoryMaintenanceShell() {
     }
   };
 
-  const handleStartLoginWithProfile = async (emailHint?: string) => {
-    const trimmedName = loginCompanyName.trim();
-    const trimmedCode = formatCompanyCode(loginCompanyCode || trimmedName);
-    if (!trimmedName || !trimmedCode || !isValidCompanyCodeForDoc(trimmedCode)) {
-      setLoginValidationMsg(
-        'অনুগ্রহ করে প্রথমে আপনার কোম্পানির নাম ও ইংরেজি অক্ষর/সংখ্যার Access Code লিখুন (e.g. SQUARE-TEXTILES)।'
-      );
+  const handleOnboardingGoogleSubmit = async () => {
+    const copy = ONBOARDING_COPY[language];
+    setOnboardingInlineError(null);
+    setOnboardingCompanyCodeError(null);
+    setOnboardingRoleError(null);
+
+    const cleanRole = onboardingRole.trim().slice(0, 80);
+    if (!cleanRole || cleanRole === CUSTOM_ROLE_SENTINEL) {
+      setOnboardingRoleError(copy.validation.emptyCustomRole);
       return;
     }
-    if (isRetiredOrDeletedCompany(trimmedCode, trimmedName)) {
-      setLoginValidationMsg(
-        '"Default Factory" এবং "Main Industrial Factory" ডিলিট করা হয়েছে। অনুগ্রহ করে আপনার নিজস্ব ফ্যাক্টরি বা কোম্পানির আসল নাম ও কোড লিখুন।'
-      );
-      return;
+
+    const rawCode = onboardingCompanyCode.trim();
+    let formattedCode = '';
+    if (rawCode.length > 0) {
+      formattedCode = formatCompanyCode(rawCode);
+      if (!formattedCode || !isValidCompanyCodeForDoc(formattedCode)) {
+        setOnboardingCompanyCodeError(copy.validation.invalidCompanyCode);
+        return;
+      }
+      if (isRetiredOrDeletedCompany(formattedCode, rawCode)) {
+        setOnboardingCompanyCodeError(copy.validation.reservedCompanyCode);
+        return;
+      }
     }
-    setLoginValidationMsg(null);
-    const effectiveEmail = emailHint || customGmailHint.trim() || undefined;
-    const ok = await signInWithGoogleAccountSelector(effectiveEmail);
-    if (!ok) {
-      return;
-    }
+
+    setOnboardingSubmitting(true);
     try {
-      await handleSwitchProfileAndRole({
-        companyName: trimmedName,
-        companyCode: trimmedCode,
-        role: loginRole,
-        shift: loginShift,
-      });
+      let signedIn = Boolean(auth.currentUser && auth.currentUser.emailVerified);
+      if (!signedIn) {
+        signedIn = await signInWithGoogleAccountSelector();
+      }
+      if (!signedIn || !auth.currentUser) {
+        setOnboardingInlineError(copy.validation.signInCancelled);
+        return;
+      }
+
+      const normalizedShift = normalizeShiftLabel(onboardingShift);
+
+      if (formattedCode) {
+        await handleSwitchProfileAndRole({
+          companyCode: formattedCode,
+          companyName: rawCode,
+          role: cleanRole,
+          shift: normalizedShift,
+        });
+      } else {
+        const uidPrefix =
+          (auth.currentUser.uid || 'PLANT')
+            .replace(/[^a-zA-Z0-9]/g, '')
+            .slice(0, 8)
+            .toUpperCase() || 'PLANT';
+        const starterCode = `STARTER-${uidPrefix}`;
+        const starterName =
+          language === 'bn' ? 'স্টার্টার প্ল্যান্ট ওয়ার্কস্পেস' : 'Starter Plant Workspace';
+        const starterSeed = buildSeedPlantState(
+          starterCode,
+          starterName,
+          'Zone Alpha',
+          'Industrial'
+        );
+        await handleSwitchProfileAndRole({
+          companyCode: starterCode,
+          companyName: starterName,
+          role: cleanRole,
+          shift: normalizedShift,
+          starterSeed,
+        });
+      }
     } catch (err: any) {
-      const formatted = formatFirestoreErrorForUi(err);
-      console.error('Failed to create/login company in Cloud Firestore:', err);
-      setLoginValidationMsg(formatted);
+      setOnboardingInlineError(formatFirestoreErrorForUi(err));
+    } finally {
+      setOnboardingSubmitting(false);
     }
   };
 
-  const handleDirectGmailLogin = async (emailToUse?: string) => {
-    const trimmedName = loginCompanyName.trim();
-    const trimmedCode = formatCompanyCode(loginCompanyCode || trimmedName);
-    if (!trimmedName || !trimmedCode) {
-      setLoginValidationMsg('অনুগ্রহ করে প্রথমে আপনার নিজস্ব কোম্পানি বা ফ্যাক্টরির নাম ও কোড লিখুন (Please enter your Company / Factory Name & Code).');
-      return;
+  const shellCopy = DASHBOARD_COPY[language];
+
+  // Top-bar alerts summary (overdue PM + due within 50h + open breakdowns + unresolved low stock)
+  const shellAlertsSummary = useMemo(() => {
+    const now = Date.now();
+    const items: {
+      id: string;
+      title: string;
+      subtitle: string;
+      severity: 'critical' | 'warning';
+    }[] = [];
+
+    for (const pm of plantData.preventiveSchedules) {
+      const m = plantData.machines.find((x) => x.id === pm.machineId);
+      const hr = m ? getEffectiveMachineRunningHours(m, now) : 0;
+      const st = computeRunningHourPmStatus(pm, hr);
+      if (st.state === 'overdue') {
+        items.push({
+          id: `pm-${pm.id}`,
+          title: `${m?.code || `MCH-${pm.machineId}`} · ${pm.title}`,
+          subtitle: `${st.remainingHours.toFixed(1)}h (${shellCopy.countdown.overdueLabel})`,
+          severity: 'critical',
+        });
+      } else if (st.state === 'due_soon') {
+        items.push({
+          id: `pm-${pm.id}`,
+          title: `${m?.code || `MCH-${pm.machineId}`} · ${pm.title}`,
+          subtitle: `${st.remainingHours.toFixed(1)}h (${shellCopy.countdown.dueSoonLabel})`,
+          severity: 'warning',
+        });
+      }
     }
-    if (isRetiredOrDeletedCompany(trimmedCode, trimmedName)) {
-      setLoginValidationMsg(
-        '"Default Factory" এবং "Main Industrial Factory" ডিলিট করা হয়েছে। অনুগ্রহ করে আপনার নিজস্ব ফ্যাক্টরি বা কোম্পানির আসল নাম ও কোড লিখুন।'
-      );
-      return;
+
+    for (const bd of plantData.breakdownLogs) {
+      if (bd.status !== 'Resolved' && bd.status !== 'Closed') {
+        items.push({
+          id: `bd-${bd.id}`,
+          title: `${bd.ticketCode} · ${bd.failureMode}`,
+          subtitle: shellCopy.attentionTable.statuses.breakdown,
+          severity: 'critical',
+        });
+      }
     }
-    const targetEmail = (emailToUse || customGmailHint).trim();
-    if (!targetEmail || !targetEmail.includes('@')) {
-      setLoginValidationMsg('অনুগ্রহ করে নিচের Gmail বক্সে আপনার পূর্ণ Gmail ঠিকানা লিখুন (যেমন: yourname@gmail.com)।');
-      return;
+
+    for (const al of plantData.lowStockAlerts) {
+      if (al.alertStatus !== 'Resolved') {
+        const part = plantData.spareParts.find((p) => p.id === al.sparePartId);
+        items.push({
+          id: `ls-${al.id}`,
+          title: part ? `${part.partNumber} · ${part.name}` : `Part #${al.sparePartId}`,
+          subtitle: `${al.currentQty}/${al.thresholdQty} (${shellCopy.attentionTable.statuses.lowStock})`,
+          severity: 'warning',
+        });
+      }
     }
-    setLoginValidationMsg(null);
-    await signInDirectWithGmail(targetEmail, {
-      companyName: trimmedName,
-      companyCode: trimmedCode,
-      selectedRole: loginRole,
-      selectedShift: loginShift,
-    });
-  };
+
+    const hasCritical = items.some((i) => i.severity === 'critical');
+    return { items, count: items.length, hasCritical };
+  }, [plantData, shellCopy]);
+
+  const userInitials = useMemo(() => {
+    const source =
+      plantData.currentUser?.displayName ||
+      user?.displayName ||
+      user?.email ||
+      'M';
+    const parts = source.trim().split(/[\s@._-]+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return source.slice(0, 2).toUpperCase();
+  }, [plantData.currentUser?.displayName, user?.displayName, user?.email]);
 
   if (loading) {
     return (
@@ -986,685 +1101,55 @@ function FactoryMaintenanceShell() {
     );
   }
 
-  const handleContinueWithVerifiedGmail = async () => {
-    const trimmedName = loginCompanyName.trim();
-    const trimmedCode = formatCompanyCode(loginCompanyCode || trimmedName);
-    if (!trimmedName || !trimmedCode) {
-      setLoginValidationMsg(
-        'অনুগ্রহ করে প্রথমে আপনার নিজস্ব কোম্পানি বা ফ্যাক্টরির নাম ও কোড লিখুন (Please enter your Company / Factory Name & Code).'
-      );
-      return;
-    }
-    if (isRetiredOrDeletedCompany(trimmedCode, trimmedName)) {
-      setLoginValidationMsg(
-        '"Default Factory" এবং "Main Industrial Factory" ডিলিট করা হয়েছে। অনুগ্রহ করে আপনার নিজস্ব ফ্যাক্টরি বা কোম্পানির আসল নাম ও কোড লিখুন।'
-      );
-      return;
-    }
-    setLoginValidationMsg(null);
-    try {
-      await handleSwitchProfileAndRole({
-        companyName: trimmedName,
-        companyCode: trimmedCode,
-        role: loginRole,
-        shift: loginShift,
-      });
-    } catch (err: any) {
-      setLoginValidationMsg(formatFirestoreErrorForUi(err));
-    }
-  };
-
   // =========================================================================
-  // LANDING / MULTI-COMPANY PORTAL (SIGN IN / SIGN UP / FORGOT CODE)
+  // STREAMLINED BILINGUAL SPLIT-SCREEN ONBOARDING
   // =========================================================================
   if (!user || !workspaceProfile.companyCode) {
     return (
-      <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col justify-center items-center p-4 sm:p-6">
-        <div className="max-w-xl w-full cmms-card p-5 sm:p-7 space-y-5 shadow-lg">
-          {/* Header */}
-          <div className="border-b border-[var(--border-color)] pb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[var(--accent-color)] flex items-center justify-center text-white shrink-0">
-                <Wrench className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-lg font-bold tracking-tight text-[var(--text-heading)] flex items-center gap-2">
-                  <span>MAINTEX</span>
-                  <StatusBadge tone="info">CMMS</StatusBadge>
-                </h1>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Multi-Tenant Factory Maintenance &amp; Asset Portal
-                </p>
-              </div>
-            </div>
-
-            <div
-              className="inline-flex items-center p-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)]"
-              role="group"
-              aria-label="Theme mode toggle"
-            >
-              <button
-                type="button"
-                onClick={() => setTheme('light')}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors min-h-[34px] cursor-pointer ${
-                  theme === 'light'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-heading)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Sun className="w-3.5 h-3.5 text-amber-500" />
-                <span>Light</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTheme('dark')}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors min-h-[34px] cursor-pointer ${
-                  theme === 'dark'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-heading)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Moon className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-                <span>Dark</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Active Gmail Session Strip when user is signed in to Gmail but logged out of Company */}
-          {user && (
-            <div className="p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Mail className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
-                <div className="min-w-0">
-                  <div className="font-mono-tech font-bold text-[var(--text-heading)] truncate">
-                    {user.email}
-                  </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
-                    {isFirebaseAuthenticated
-                      ? 'Gmail Verified — Enter your Company Profile & Code below'
-                      : 'Local Preview Session — Verify Gmail via Google Sign-In below'}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => logout()}
-                className="px-3 py-1.5 rounded-lg cmms-badge-critical text-xs font-semibold shrink-0 cursor-pointer min-h-[36px]"
-              >
-                Sign Out Gmail
-              </button>
-            </div>
-          )}
-
-          {/* Segmented Portal Mode Switcher */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)]">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signin');
-                setLoginValidationMsg(null);
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] cursor-pointer ${
-                authMode === 'signin'
-                  ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signup');
-                setLoginRole('Plant Admin');
-                setLoginValidationMsg(null);
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] cursor-pointer ${
-                authMode === 'signup'
-                  ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              New Company
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('forgot');
-                if (loginCompanyName && !forgotCompanyName) {
-                  setForgotCompanyName(loginCompanyName);
-                }
-                setForgotLookupMsg(null);
-                setForgotSuccessMsg(null);
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] cursor-pointer ${
-                authMode === 'forgot'
-                  ? 'bg-[var(--bg-surface)] text-amber-600 dark:text-amber-400 shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Forgot Code
-            </button>
-          </div>
-
-          {authMode === 'forgot' ? (
-            /* FORGOT COMPANY CODE MODE */
-            <div className="space-y-4">
-              <div className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-xl p-4 sm:p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-heading)]">
-                    <KeyRound className="w-4 h-4 text-amber-500" />
-                    <span>Forgot Company Code (কোড পুনরুদ্ধার)</span>
-                  </div>
-                  <StatusBadge tone="warning">RECOVERY</StatusBadge>
-                </div>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  Enter your Company / Factory Name and verify with Gmail. If it matches a registered company in Cloud Firestore, you can submit a code recovery request.
-                </p>
-
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                      Existing Company / Factory Name (কোম্পানির নাম) *
-                    </label>
-                    <input
-                      type="text"
-                      value={forgotCompanyName}
-                      onChange={(e) => {
-                        setForgotCompanyName(e.target.value);
-                        setForgotMatchedCompany(null);
-                        setForgotLookupMsg(null);
-                        setForgotSuccessMsg(null);
-                      }}
-                      placeholder="e.g. Square Textiles Ltd"
-                      className="w-full cmms-input px-3.5 py-2.5 text-xs min-h-[42px]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                      Your Department / Role / Note
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={forgotNote}
-                      onChange={(e) => setForgotNote(e.target.value)}
-                      placeholder="e.g. Maintenance Engineer requesting our Company Access Code."
-                      className="w-full cmms-input px-3.5 py-2 text-xs"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={forgotChecking}
-                    onClick={handleCheckValidCompanyForForgotCode}
-                    className="w-full py-2.5 px-5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-2 min-h-[42px] cursor-pointer"
-                  >
-                    <Mail className="w-4 h-4" />
-                    <span>
-                      {forgotChecking
-                        ? 'Checking Company & Verifying Gmail...'
-                        : isFirebaseAuthenticated
-                        ? 'Verify Existing Company Profile'
-                        : 'Verify Gmail & Check Existing Company'}
-                    </span>
-                  </button>
-                </div>
-
-                {forgotMatchedCompany && (
-                  <div className="p-4 rounded-xl cmms-badge-success space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>Valid Existing Company Verified!</span>
-                        </div>
-                        <div className="text-sm font-bold mt-1">
-                          {forgotMatchedCompany.companyName}
-                        </div>
-                        {forgotMatchedCompany.plantLocation && (
-                          <div className="text-[11px] opacity-85">
-                            Location: {forgotMatchedCompany.plantLocation}
-                          </div>
-                        )}
-                      </div>
-                      <StatusBadge tone="success">
-                        {forgotMatchedCompany.status || 'Active'}
-                      </StatusBadge>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={forgotSubmitting}
-                      onClick={handleSubmitForgotCodeRequest}
-                      className="w-full py-2.5 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 text-xs font-bold min-h-[42px] cursor-pointer"
-                    >
-                      {forgotSubmitting
-                        ? 'Submitting Recovery Request...'
-                        : 'Submit Forgot Company Code Request'}
-                    </button>
-                  </div>
-                )}
-
-                {forgotLookupMsg && (
-                  <div className="p-3 rounded-xl cmms-badge-warning text-xs space-y-2">
-                    <div>{forgotLookupMsg}</div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('signup');
-                        setLoginCompanyName(forgotCompanyName);
-                        setLoginCompanyCode(formatCompanyCode(forgotCompanyName));
-                        setLoginRole('Plant Admin');
-                      }}
-                      className="text-xs font-bold text-[var(--accent-text)] hover:underline cursor-pointer"
-                    >
-                      Need to register a new company? Switch to New Company &rarr;
-                    </button>
-                  </div>
-                )}
-
-                {forgotSuccessMsg && (
-                  <div className="p-3 rounded-xl cmms-badge-success text-xs">{forgotSuccessMsg}</div>
-                )}
-              </div>
-
-              {myForgotRequests.length > 0 && (
-                <div className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-xl p-4 space-y-2.5">
-                  <div className="text-xs font-bold text-[var(--text-secondary)]">
-                    Submitted Recovery Requests
-                  </div>
-                  <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {myForgotRequests.map((req) => (
-                      <div
-                        key={req.requestCode}
-                        className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-[var(--text-heading)] truncate">
-                            {req.companyName}
-                          </span>
-                          <StatusBadge tone="info">{req.status}</StatusBadge>
-                        </div>
-                        <div className="text-[11px] font-mono-tech text-[var(--text-muted)]">
-                          Ref: {req.requestCode} &middot; {new Date(req.createdAt).toLocaleString()}
-                        </div>
-                        {req.superAdminReply && (
-                          <div className="p-2 rounded-lg cmms-badge-success text-[11px] mt-1">
-                            <strong>Admin Reply:</strong> {req.superAdminReply}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setAuthMode('signin')}
-                className="w-full py-2.5 px-4 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-xs font-semibold text-[var(--text-primary)] min-h-[42px] cursor-pointer"
-              >
-                &larr; Back to Sign In
-              </button>
-            </div>
-          ) : (
-            /* SIGN IN / NEW COMPANY SIGN UP MODE */
-            <div className="space-y-4">
-              {/* Step 1: Company Profile */}
-              <div className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-xl p-4 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-heading)]">
-                    <Building2 className="w-4 h-4 text-[var(--accent-color)]" />
-                    <span>
-                      {authMode === 'signup'
-                        ? 'Step 1. নতুন কোম্পানি তৈরি করুন (New Company)'
-                        : 'Step 1. কোম্পানি / ফ্যাক্টরি প্রোফাইল (Company Sign In)'}
-                    </span>
-                  </div>
-                  <StatusBadge tone="info">
-                    {authMode === 'signup' ? 'NEW TENANT' : 'ISOLATED'}
-                  </StatusBadge>
-                </div>
-
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  {authMode === 'signup'
-                    ? 'নতুন কোম্পানি প্রোফাইল খুলতে নিচে আপনার কোম্পানির নাম ও একটি ইউনিক কোড দিন।'
-                    : 'আপনার কোম্পানির নাম ও কোড দিন—এক কোম্পানির তথ্য অন্য কোম্পানি দেখতে পারবে না।'}
-                </p>
-
-                {authMode === 'signin' && savedCompanies.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                      Saved Company Profiles on Device:
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {savedCompanies.map((sc) => {
-                        const isCurrent = sc.companyCode === loginCompanyCode;
-                        return (
-                          <button
-                            key={sc.companyCode}
-                            type="button"
-                            onClick={() => {
-                              setLoginCompanyName(sc.companyName);
-                              setLoginCompanyCode(sc.companyCode);
-                              if (sc.selectedRole) setLoginRole(sc.selectedRole);
-                              if (sc.selectedShift) setLoginShift(sc.selectedShift);
-                            }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-mono-tech transition-colors border min-h-[36px] cursor-pointer ${
-                              isCurrent
-                                ? 'bg-[var(--accent-color)] border-[var(--accent-color)] text-white font-bold'
-                                : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent-color)]'
-                            }`}
-                          >
-                            {sc.companyName} ({sc.companyCode})
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                      Company / Factory Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={loginCompanyName}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setLoginCompanyName(val);
-                        setLoginCompanyCode(formatCompanyCode(val));
-                      }}
-                      placeholder="e.g. Square Textiles Ltd"
-                      className="w-full cmms-input px-3.5 py-2 text-xs min-h-[42px]"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="block text-xs font-semibold text-[var(--text-secondary)]">
-                        Company Access Code *
-                      </label>
-                      {authMode === 'signin' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAuthMode('forgot');
-                            if (loginCompanyName) setForgotCompanyName(loginCompanyName);
-                            setForgotLookupMsg(null);
-                            setForgotSuccessMsg(null);
-                          }}
-                          className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
-                        >
-                          Forgot Code?
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="text"
-                      required
-                      value={loginCompanyCode}
-                      onChange={(e) => setLoginCompanyCode(formatCompanyCode(e.target.value))}
-                      placeholder="e.g. SQUARE-TEXTILES"
-                      className="w-full cmms-input px-3.5 py-2 text-xs text-[var(--accent-text)] font-mono-tech font-bold min-h-[42px]"
-                    />
-                  </div>
-                </div>
-
-                {/* Duplicate Spelling Mistake Warning */}
-                {(() => {
-                  const similar = findSimilarCompanies(
-                    loginCompanyName,
-                    loginCompanyCode,
-                    allKnownCompanies
-                  ).filter((m) => !m.exactMatch);
-                  if (similar.length === 0) return null;
-                  return (
-                    <div className="p-3.5 rounded-xl cmms-badge-warning text-xs space-y-2">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>বানান সতর্কতা: কাছাকাছি নামের কোম্পানি ইতিমধ্যে নিবন্ধিত রয়েছে!</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {similar.map((sim) => (
-                          <button
-                            key={sim.companyCode}
-                            type="button"
-                            onClick={() => {
-                              setLoginCompanyName(sim.companyName);
-                              setLoginCompanyCode(sim.companyCode);
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs font-mono-tech text-[var(--accent-text)] cursor-pointer"
-                          >
-                            Use Existing: {sim.companyName} ({sim.companyCode})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Screenshot Notice Bar */}
-                {loginCompanyCode && (
-                  <div className="p-3 rounded-xl cmms-badge-info flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Camera className="w-4 h-4 shrink-0" />
-                      <span className="truncate">
-                        Code: <strong className="font-mono-tech">{formatCompanyCode(loginCompanyCode || loginCompanyName)}</strong> — টিমের জন্য কার্ড সেভ রাখুন
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadCompanyCardPng({
-                          companyName: loginCompanyName.trim() || loginCompanyCode,
-                          companyCode: formatCompanyCode(loginCompanyCode || loginCompanyName),
-                          adminEmail: user?.email || customGmailHint.trim() || 'Plant Admin',
-                          role: loginRole,
-                          shift: loginShift,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-semibold text-emerald-600 dark:text-emerald-400 cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download Card (.PNG)</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Step 2: Role & Shift */}
-              <div className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-xl p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-heading)]">
-                  <UserCheck className="w-4 h-4 text-emerald-500" />
-                  <span>Step 2. পদবী ও শিফট নির্বাচন করুন (Role &amp; Shift)</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {PLANT_ROLES.map((roleOption) => {
-                    const selected = loginRole === roleOption;
-                    return (
-                      <button
-                        key={roleOption}
-                        type="button"
-                        onClick={() => setLoginRole(roleOption)}
-                        className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                          selected
-                            ? 'bg-[var(--accent-soft)] border-[var(--accent-color)] text-[var(--text-heading)]'
-                            : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold">{roleOption}</span>
-                          {selected && <StatusBadge tone="success">Selected</StatusBadge>}
-                        </div>
-                        <div className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
-                          {ROLE_DESCRIPTIONS[roleOption]}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Duty Shift (ডিউটি শিফট)
-                  </label>
-                  <select
-                    value={loginShift}
-                    onChange={(e) => setLoginShift(e.target.value)}
-                    className="w-full cmms-input px-3.5 py-2 text-xs font-mono-tech min-h-[42px]"
-                  >
-                    {PLANT_SHIFTS.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {loginValidationMsg && (
-                <div className="p-3.5 rounded-xl cmms-badge-warning text-xs">
-                  {loginValidationMsg}
-                </div>
-              )}
-
-              {/* Step 3: Google / Gmail Verification */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-secondary)]">
-                  <Smartphone className="w-4 h-4 text-[var(--accent-color)]" />
-                  <span>Step 3. Google / Gmail Verification দিয়ে লগইন করুন</span>
-                </div>
-
-                {user && isFirebaseAuthenticated && (
-                  <button
-                    type="button"
-                    onClick={handleContinueWithVerifiedGmail}
-                    className="w-full py-3 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center justify-center gap-2 min-h-[44px] cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>
-                      {authMode === 'signup'
-                        ? `Create Company with Verified Gmail (${user.email})`
-                        : `Continue with Verified Gmail (${user.email})`}
-                    </span>
-                  </button>
-                )}
-
-                {knownGmailAccounts.length > 0 && (
-                  <div className="space-y-2">
-                    {knownGmailAccounts.map((acc) => (
-                      <button
-                        key={acc.email}
-                        type="button"
-                        onClick={() => handleStartLoginWithProfile(acc.email)}
-                        className="w-full text-left p-3 rounded-xl bg-[var(--bg-primary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono-tech text-xs font-bold flex items-center justify-center shrink-0">
-                            G
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[var(--text-heading)] truncate">
-                              {acc.email}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                              Verify Gmail &amp; Login as {loginRole}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="text-xs font-semibold text-[var(--accent-text)] shrink-0">
-                          Verify &rarr;
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => handleStartLoginWithProfile()}
-                  className="w-full py-3 px-5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-sm font-bold flex items-center justify-center gap-2 min-h-[44px] cursor-pointer"
-                >
-                  <Mail className="w-4 h-4" />
-                  <span>
-                    {authMode === 'signup'
-                      ? `Verify Gmail & Create Company as [${loginRole}]`
-                      : `Verify Gmail & Sign In as [${loginRole}]`}
-                  </span>
-                </button>
-
-                {!user && (
-                  <CollapsibleFormSection
-                    title="Offline / Local Browser Preview Only"
-                    subtitle="Cloud Firestore সিঙ্কের জন্য উপরের Verify Gmail বাটন ব্যবহার করুন"
-                    defaultOpen={false}
-                  >
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="email"
-                        value={customGmailHint}
-                        onChange={(e) => setCustomGmailHint(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleDirectGmailLogin();
-                          }
-                        }}
-                        placeholder="আপনার Gmail লিখুন (e.g. user@gmail.com)..."
-                        className="flex-1 cmms-input px-3.5 py-2 text-xs font-mono-tech min-h-[42px]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleDirectGmailLogin()}
-                        className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-amber-600 dark:text-amber-400 text-xs font-bold shrink-0 min-h-[42px] cursor-pointer"
-                      >
-                        Local Preview &rarr;
-                      </button>
-                    </div>
-                  </CollapsibleFormSection>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setShowLoginGuideModal(true)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold text-[var(--accent-text)] flex items-center justify-center gap-2 min-h-[42px] cursor-pointer"
-                >
-                  <BookOpen className="w-4 h-4" />
-                  <span>Instructions Book (ব্যবহারবিধি দেখুন)</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {authError && (
-            <div className="p-3.5 rounded-xl cmms-badge-critical text-xs">{authError}</div>
-          )}
-        </div>
-
-        <ModalShell
-          isOpen={showLoginGuideModal}
-          onClose={() => setShowLoginGuideModal(false)}
-          title="Instructions Book — ব্যবহারবিধি ও নির্দেশিকা"
-          subtitle="Step-by-step guide to MAINTEX CMMS modules"
-          maxWidthClass="max-w-5xl"
-          footer={
-            <button
-              type="button"
-              onClick={() => setShowLoginGuideModal(false)}
-              className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-primary)] min-h-[40px] cursor-pointer"
-            >
-              Close
-            </button>
+      <OnboardingScreen
+        language={language}
+        onChangeLanguage={setLanguage}
+        companyCode={onboardingCompanyCode}
+        onChangeCompanyCode={setOnboardingCompanyCode}
+        role={onboardingRole}
+        onChangeRole={setOnboardingRole}
+        shift={onboardingShift}
+        onChangeShift={setOnboardingShift}
+        submitting={onboardingSubmitting}
+        inlineError={onboardingInlineError || authError}
+        companyCodeError={onboardingCompanyCodeError}
+        roleError={onboardingRoleError}
+        onClearErrors={() => {
+          setOnboardingInlineError(null);
+          setOnboardingCompanyCodeError(null);
+          setOnboardingRoleError(null);
+        }}
+        onSubmitGoogle={handleOnboardingGoogleSubmit}
+        forgotCompanyName={forgotCompanyName}
+        onChangeForgotCompanyName={(val) => {
+          setForgotCompanyName(val);
+          setForgotMatchedCompany(null);
+          setForgotLookupMsg(null);
+          setForgotSuccessMsg(null);
+        }}
+        forgotNote={forgotNote}
+        onChangeForgotNote={setForgotNote}
+        forgotMatchedCompany={forgotMatchedCompany}
+        forgotLookupError={forgotLookupMsg}
+        forgotSuccessMsg={forgotSuccessMsg}
+        forgotChecking={forgotChecking}
+        forgotSubmitting={forgotSubmitting}
+        myForgotRequests={myForgotRequests}
+        onCheckCompanyForRecovery={handleCheckValidCompanyForForgotCode}
+        onSubmitRecoveryRequest={handleSubmitForgotCodeRequest}
+        onResetRecoveryState={() => {
+          setForgotLookupMsg(null);
+          setForgotSuccessMsg(null);
+          if (isFirebaseAuthenticated) {
+            void fetchMyForgotCodeRequestsFromFirestore().then(setMyForgotRequests);
           }
-        >
-          <InstructionsBookScreen />
-        </ModalShell>
-      </div>
+        }}
+      />
     );
   }
 
@@ -1674,241 +1159,273 @@ function FactoryMaintenanceShell() {
     plantData.currentUser?.shift || workspaceProfile.selectedShift || PLANT_SHIFTS[0]
   );
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => item.id !== 'companies' || isWebsiteSuperAdmin);
+  const activeCompanyName = workspaceProfile.companyName;
+  const activeCompanyCode = workspaceProfile.companyCode;
+
+  const activeSidebarKey: ShellNavKey =
+    activeNav === 'assets'
+      ? 'assets'
+      : activeNav === 'store' || activeNav === 'procurement'
+      ? 'store'
+      : activeNav === 'alerts' || activeNav === 'maintenance' || activeNav === 'complaints'
+      ? 'alerts'
+      : activeNav === 'reports' || activeNav === 'activity' || activeNav === 'documents'
+      ? 'reports'
+      : activeNav === 'settings' ||
+        activeNav === 'users' ||
+        activeNav === 'update-requests' ||
+        activeNav === 'instructions' ||
+        activeNav === 'companies'
+      ? 'settings'
+      : 'dashboard';
 
   return (
-    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex">
-      {/* Global Floating Firestore Error Banner */}
+    <div
+      className="min-h-screen flex"
+      style={{
+        backgroundColor: 'var(--bg)',
+        color: 'var(--text)',
+        fontFamily: 'var(--font-body)',
+      }}
+    >
+      {/* Global Alert Banner */}
       {apiError && (
         <div
           role="alert"
-          className="fixed top-4 right-4 left-4 sm:left-auto sm:max-w-lg z-[70] p-3.5 rounded-xl cmms-badge-critical shadow-xl flex items-start justify-between gap-3 no-print text-xs"
+          className="fixed top-4 right-4 left-4 sm:left-auto sm:max-w-lg z-[70] p-3.5 rounded-[6px] border cmms-badge-critical flex items-start justify-between gap-3 no-print text-xs"
         >
           <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
             <div className="space-y-0.5 min-w-0">
-              <div className="font-bold uppercase tracking-wider text-[11px]">
-                Cloud Firestore Sync / Write Error
-              </div>
+              <div className="font-bold text-xs">Cloud Firestore Sync Error</div>
               <div className="break-words leading-relaxed">{apiError}</div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setApiError(null)}
-            className="p-1.5 rounded-lg hover:bg-black/10 shrink-0 cursor-pointer"
+            className="p-1.5 rounded-[4px] hover:bg-black/10 shrink-0 cursor-pointer"
             aria-label="Dismiss error"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
       )}
 
-      {/* Mobile Sidebar Backdrop */}
+      {/* Mobile Sidebar Backdrop (<768px) */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-xs lg:hidden no-print"
+          className="fixed inset-0 z-40 md:hidden no-print"
+          style={{ backgroundColor: 'rgba(10, 11, 13, 0.72)' }}
         />
       )}
 
       {/* =====================================================================
-          COLLAPSIBLE FOLDER-TREE LEFT SIDEBAR
+          FIXED LEFT SIDEBAR — 260px EXPANDED / 64px ICON RAIL
           ===================================================================== */}
       <aside
-        className={`no-print bg-[var(--bg-surface)] border-r border-[var(--border-color)] shrink-0 flex flex-col justify-between transition-all duration-200 z-50 ${
+        aria-label="Primary sidebar"
+        className={`no-print shrink-0 flex flex-col justify-between border-r z-50 transition-all duration-150 ${
           mobileMenuOpen
-            ? 'fixed inset-y-0 left-0 w-72 p-4 shadow-2xl overflow-y-auto'
-            : `hidden lg:flex sticky top-0 h-screen py-3 ${
-                sidebarCollapsed ? 'w-16 px-2' : 'w-64 px-3'
+            ? 'fixed inset-y-0 left-0 w-[260px]'
+            : `hidden md:flex sticky top-0 h-screen ${
+                sidebarCollapsed ? 'w-[64px]' : 'w-[260px]'
               }`
         }`}
+        style={{
+          backgroundColor: 'var(--surface)',
+          borderColor: 'var(--border)',
+        }}
       >
-        <div className="space-y-4 min-h-0 flex-1 flex flex-col">
-          {/* Brand Header */}
-          <div className="flex items-center justify-between px-1">
+        <div className="flex flex-col min-h-0 flex-1">
+          {/* 56px Brand Header matching Top Bar height */}
+          <div
+            className={`h-[56px] border-b flex items-center shrink-0 ${
+              sidebarCollapsed && !mobileMenuOpen ? 'justify-center px-2' : 'justify-between px-4'
+            }`}
+            style={{ borderColor: 'var(--border)' }}
+          >
             <button
               type="button"
               onClick={() => {
                 setActiveNav('dashboard');
                 setMobileMenuOpen(false);
               }}
-              className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
-              title="MAINTEX CMMS Home"
+              className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524]"
+              title="MAINTEX"
             >
-              <div className="w-9 h-9 rounded-lg bg-[var(--accent-color)] flex items-center justify-center text-white font-bold shrink-0">
-                <FolderTree className="w-5 h-5" />
+              <div
+                className="w-8 h-8 rounded-[6px] border flex items-center justify-center font-bold shrink-0"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--accent)',
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: '16px',
+                }}
+              >
+                M
               </div>
               {(!sidebarCollapsed || mobileMenuOpen) && (
-                <div className="min-w-0">
-                  <div className="text-sm font-bold tracking-tight text-[var(--text-heading)] truncate">
-                    MAINTEX
-                  </div>
-                  <div className="text-[10px] font-mono-tech text-[var(--text-muted)] truncate">
-                    {workspaceProfile.companyCode}
-                  </div>
-                </div>
+                <span
+                  className="font-bold tracking-tight truncate"
+                  style={{
+                    fontFamily: 'var(--font-heading)',
+                    fontSize: '20px',
+                    color: 'var(--text)',
+                  }}
+                >
+                  MAINTEX
+                </span>
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-2 rounded-lg hover:bg-[var(--bg-secondary)] text-[var(--text-secondary)] cursor-pointer"
-              aria-label="Close Menu"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            {mobileMenuOpen && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="md:hidden min-w-[40px] min-h-[40px] rounded-[6px] flex items-center justify-center cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+                aria-label={shellCopy.sidebar.closeMenu}
+              >
+                <X className="w-5 h-5" strokeWidth={1.75} />
+              </button>
+            )}
           </div>
 
-          {/* Grouped Folder-Style Navigation */}
-          <nav className="flex-1 overflow-y-auto space-y-4 pr-0.5 no-scrollbar">
-            {NAV_GROUPS.map((group) => {
-              const items = visibleNavItems.filter((item) => item.group === group);
-              if (items.length === 0) return null;
+          {/* 6 Sidebar Items (Line icons only; active = 3px amber left border + elevated surface) */}
+          <nav className="flex-1 overflow-y-auto py-3 space-y-1">
+            {SIDEBAR_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeSidebarKey === item.id;
+              const label = shellCopy.sidebar.items[item.id];
               return (
-                <div key={group} className="space-y-1">
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.id === 'assets') setAssetFocus(null);
+                    setActiveNav(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  title={label}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center gap-3 min-h-[44px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F5A524] ${
+                    sidebarCollapsed && !mobileMenuOpen ? 'justify-center px-0' : 'px-4'
+                  }`}
+                  style={{
+                    borderLeft: isActive
+                      ? '3px solid var(--accent)'
+                      : '3px solid transparent',
+                    backgroundColor: isActive ? 'var(--surface-elevated)' : 'transparent',
+                    color: isActive ? 'var(--text)' : 'var(--text-muted)',
+                    fontSize: 'var(--text-sm)',
+                    fontWeight: isActive ? 600 : 500,
+                  }}
+                >
+                  <Icon
+                    className="w-5 h-5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   {(!sidebarCollapsed || mobileMenuOpen) && (
-                    <div className="px-2.5 text-[10px] font-mono-tech font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      {group}
-                    </div>
+                    <span className="truncate">{label}</span>
                   )}
-                  <div className="space-y-0.5">
-                    {items.map((item) => {
-                      const Icon = item.icon;
-                      const isActive = activeNav === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            if (item.id === 'assets') setAssetFocus(null);
-                            setActiveNav(item.id);
-                            setMobileMenuOpen(false);
-                          }}
-                          title={item.label}
-                          className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs transition-colors min-h-[40px] cursor-pointer ${
-                            sidebarCollapsed && !mobileMenuOpen ? 'justify-center' : ''
-                          } ${
-                            isActive
-                              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-bold'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)] font-medium'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4 shrink-0" />
-                          {(!sidebarCollapsed || mobileMenuOpen) && (
-                            <span className="truncate">{item.label}</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                </button>
               );
             })}
           </nav>
-
-          {/* Primary Quick Shortcut */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveNav('maintenance');
-              setMobileMenuOpen(false);
-            }}
-            title="Log Maintenance"
-            className="w-full py-2.5 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-2 min-h-[42px] cursor-pointer shrink-0"
-          >
-            <Wrench className="w-4 h-4 shrink-0" />
-            {(!sidebarCollapsed || mobileMenuOpen) && <span>Log Maintenance</span>}
-          </button>
         </div>
 
-        {/* User Profile & Multi-Account Chooser + Company Logout */}
-        <div className="pt-3 border-t border-[var(--border-color)] mt-3 space-y-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setModalCompanyName(workspaceProfile.companyName);
-              setModalCompanyCode(workspaceProfile.companyCode);
-              setModalRole(currentActiveRole);
-              setModalShift(workspaceProfile.selectedShift);
-              setShowInlineCompanyForm(!workspaceProfile.companyCode);
-              setShowAccountModal(true);
-            }}
-            title="Company Profile & Multi-Account"
-            className={`w-full flex items-center gap-2.5 p-2 rounded-lg hover:bg-[var(--bg-secondary)] cursor-pointer transition-colors text-left ${
-              sidebarCollapsed && !mobileMenuOpen ? 'justify-center' : 'justify-between'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] font-bold text-xs flex items-center justify-center shrink-0">
-                {user.email ? user.email.charAt(0).toUpperCase() : 'U'}
-              </div>
-              {(!sidebarCollapsed || mobileMenuOpen) && (
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text-heading)] truncate">
-                    {workspaceProfile.companyName || workspaceProfile.companyCode}
-                  </div>
-                  <div className="text-[11px] font-mono-tech text-[var(--text-secondary)] truncate">
-                    {currentActiveRole}
-                  </div>
-                </div>
-              )}
-            </div>
-            {(!sidebarCollapsed || mobileMenuOpen) && (
-              <ChevronsUpDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-            )}
-          </button>
-
-          {workspaceProfile.companyCode && (!sidebarCollapsed || mobileMenuOpen) && (
+        {/* Bottom Facility Exit Action */}
+        {workspaceProfile.companyCode && (
+          <div className="p-2 border-t shrink-0" style={{ borderColor: 'var(--border)' }}>
             <button
               type="button"
               onClick={handleLogoutCompany}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg cmms-badge-critical text-xs font-semibold min-h-[38px] cursor-pointer"
+              title={shellCopy.sidebar.signOutFacility}
+              className={`w-full flex items-center gap-3 min-h-[44px] rounded-[6px] border cursor-pointer transition-colors hover:border-[var(--critical)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524] ${
+                sidebarCollapsed && !mobileMenuOpen ? 'justify-center px-0' : 'px-3'
+              }`}
+              style={{
+                backgroundColor: 'var(--surface-elevated)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-muted)',
+                fontSize: 'var(--text-sm)',
+              }}
             >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>Logout Company</span>
+              <LogOut className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              {(!sidebarCollapsed || mobileMenuOpen) && (
+                <span className="truncate font-medium">
+                  {shellCopy.sidebar.signOutFacility}
+                </span>
+              )}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </aside>
 
       {/* =====================================================================
           MAIN WORKSPACE VIEWPORT
           ===================================================================== */}
-      <div className="flex-1 flex flex-col min-w-0 pb-16 lg:pb-0">
-        {/* Sticky Top Utility Header */}
-        <header className="no-print sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-color)]">
-          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-3">
-            {/* Left: Mobile Drawer + Desktop Collapse + Quick Global Search */}
-            <div className="flex items-center gap-2.5 flex-1 min-w-0">
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* FIXED / STICKY 56px TOP BAR (No glassmorphism, no shadows, 1px border) */}
+        <header
+          className="no-print sticky top-0 z-30 h-[56px] border-b shrink-0"
+          style={{
+            backgroundColor: 'var(--surface)',
+            borderColor: 'var(--border)',
+          }}
+        >
+          <div className="h-full px-3 lg:px-5 flex items-center justify-between gap-2 lg:gap-3">
+            {/* Left: Drawer / Rail Toggle + Global Search with "/" shortcut */}
+            <div className="flex items-center gap-2 flex-1 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2 rounded-lg hover:bg-[var(--bg-secondary)] text-[var(--text-primary)] min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
-                aria-label="Open Navigation Drawer"
+                className="md:hidden min-h-[40px] min-w-[40px] rounded-[6px] border flex items-center justify-center cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                }}
+                aria-label={shellCopy.sidebar.openMenu}
               >
-                <Menu className="w-5 h-5" />
+                <Menu className="w-4 h-4" strokeWidth={1.75} />
               </button>
 
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed((prev) => !prev)}
-                className="hidden lg:inline-flex p-2 rounded-lg hover:bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] min-h-[38px] min-w-[38px] items-center justify-center cursor-pointer"
-                title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-                aria-label={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+                className="hidden md:inline-flex min-h-[36px] min-w-[36px] lg:min-h-[38px] lg:min-w-[38px] rounded-[6px] border items-center justify-center cursor-pointer shrink-0 transition-colors hover:border-[var(--accent)]"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-muted)',
+                }}
+                title={sidebarCollapsed ? shellCopy.sidebar.expand : shellCopy.sidebar.collapse}
+                aria-label={
+                  sidebarCollapsed ? shellCopy.sidebar.expand : shellCopy.sidebar.collapse
+                }
               >
                 {sidebarCollapsed ? (
-                  <PanelLeftOpen className="w-4 h-4" />
+                  <PanelLeftOpen className="w-4 h-4" strokeWidth={1.75} />
                 ) : (
-                  <PanelLeftClose className="w-4 h-4" />
+                  <PanelLeftClose className="w-4 h-4" strokeWidth={1.75} />
                 )}
               </button>
 
-              {/* Global Quick Search */}
-              <div ref={searchBoxRef} className="relative flex-1 max-w-md min-w-0">
-                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-3" />
+              {/* Global Search with "/" shortcut hint */}
+              <div ref={searchBoxRef} className="relative flex-1 max-w-md min-w-[56px]">
+                <Search
+                  className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  strokeWidth={1.75}
+                  style={{ color: 'var(--text-muted)' }}
+                  aria-hidden="true"
+                />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   value={globalQuery}
                   onFocus={() => setSearchFocused(true)}
@@ -1916,44 +1433,86 @@ function FactoryMaintenanceShell() {
                     setGlobalQuery(e.target.value);
                     setSearchFocused(true);
                   }}
-                  placeholder="Jump to machine, section, part, breakdown..."
-                  className="w-full cmms-input pl-8 pr-8 py-1.5 text-xs min-h-[38px]"
+                  aria-label={shellCopy.topBar.searchAriaLabel}
+                  placeholder={shellCopy.topBar.searchPlaceholder}
+                  className="w-full h-[38px] pl-9 pr-9 rounded-[6px] border text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#F5A524]"
+                  style={{
+                    backgroundColor: 'var(--bg)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                    fontSize: 'var(--text-sm)',
+                  }}
                 />
-                {globalQuery && (
+                {globalQuery ? (
                   <button
                     type="button"
                     onClick={() => setGlobalQuery('')}
-                    className="absolute right-2.5 top-2.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                    aria-label="Clear quick search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                    aria-label={shellCopy.topBar.clearSearch}
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                   </button>
+                ) : (
+                  <kbd
+                    aria-hidden="true"
+                    className="mono hidden sm:inline-flex items-center justify-center px-1.5 h-[22px] rounded-[4px] border absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    style={{
+                      backgroundColor: 'var(--surface-elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-muted)',
+                      fontSize: '12px',
+                    }}
+                  >
+                    /
+                  </kbd>
                 )}
 
                 {searchFocused && globalQuery.trim() && (
-                  <div className="absolute left-0 right-0 mt-1.5 cmms-card shadow-xl overflow-hidden z-50 max-h-80 overflow-y-auto">
+                  <div
+                    className="absolute left-0 right-0 mt-1.5 rounded-[6px] border overflow-hidden z-50 max-h-80 overflow-y-auto"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                      boxShadow: 'none',
+                    }}
+                  >
                     {searchResults.length === 0 ? (
-                      <div className="p-4 text-xs text-[var(--text-secondary)] text-center">
-                        No matching sections, machines, parts, or tickets found.
+                      <div
+                        className="p-4 text-center"
+                        style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}
+                      >
+                        {shellCopy.topBar.noSearchResults}
                       </div>
                     ) : (
-                      <div className="divide-y divide-[var(--border-color)]">
+                      <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
                         {searchResults.map((res) => (
                           <button
                             key={res.id}
                             type="button"
                             onClick={res.onSelect}
-                            className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--bg-secondary)] transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                            className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--surface-elevated)] transition-colors flex items-center justify-between gap-2 cursor-pointer"
                           >
                             <div className="min-w-0">
-                              <div className="text-xs font-bold text-[var(--text-heading)] truncate">
+                              <div
+                                className="font-semibold truncate"
+                                style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}
+                              >
                                 {res.title}
                               </div>
-                              <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                              <div
+                                className="truncate"
+                                style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                              >
                                 {res.subtitle}
                               </div>
                             </div>
-                            <StatusBadge tone="info">{res.category}</StatusBadge>
+                            <span
+                              className="mono shrink-0"
+                              style={{ fontSize: '11px', color: 'var(--accent)' }}
+                            >
+                              {res.category}
+                            </span>
                           </button>
                         ))}
                       </div>
@@ -1963,8 +1522,9 @@ function FactoryMaintenanceShell() {
               </div>
             </div>
 
-            {/* Right Utility Controls */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Right Top Bar Controls: Facility Selector, Theme Toggle, Language Toggle, Alerts Bell, User Avatar */}
+            <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
+              {/* Facility Selector */}
               <button
                 type="button"
                 onClick={() => {
@@ -1974,55 +1534,255 @@ function FactoryMaintenanceShell() {
                   setModalShift(workspaceProfile.selectedShift);
                   setShowCompanyModal(true);
                 }}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] min-h-[38px] cursor-pointer"
-                title="Switch Company or Role"
-              >
-                <Building2 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                <span className="max-w-[130px] truncate">{workspaceProfile.companyCode}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setScreenshotTarget({
-                    companyName: workspaceProfile.companyName,
-                    companyCode: workspaceProfile.companyCode,
-                  });
-                  setShowScreenshotModal(true);
+                title={shellCopy.topBar.facilitySelectorTitle}
+                className="inline-flex items-center gap-1.5 px-2 lg:px-2.5 h-[36px] lg:h-[38px] rounded-[6px] border cursor-pointer transition-colors hover:border-[var(--accent)]"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                  fontSize: 'var(--text-label)',
                 }}
-                title="Company Access Card"
-                className="hidden md:inline-flex items-center justify-center p-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] min-h-[38px] min-w-[38px] cursor-pointer"
               >
-                <Camera className="w-4 h-4" />
+                <Building2
+                  className="w-4 h-4 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: 'var(--accent)' }}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline mono font-semibold max-w-[64px] lg:max-w-[140px] truncate">
+                  {activeCompanyCode}
+                </span>
+                <ChevronDown
+                  className="hidden sm:inline w-3.5 h-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: 'var(--text-muted)' }}
+                  aria-hidden="true"
+                />
               </button>
 
-              <button
-                type="button"
-                onClick={handleManualBackupSync}
-                disabled={syncing}
-                title="Sync Cloud Data"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs font-semibold text-[var(--accent-text)] min-h-[38px] cursor-pointer"
+              {/* Language Toggle (বাংলা / English) */}
+              <div
+                role="group"
+                aria-label={shellCopy.topBar.languageToggleAria}
+                className="inline-flex items-center p-0.5 rounded-[6px] border h-[36px] lg:h-[38px]"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                }}
               >
-                {syncing ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <CloudUpload className="w-3.5 h-3.5" />
-                )}
-                <span className="hidden sm:inline">{syncing ? 'Syncing' : 'Sync'}</span>
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={language === 'bn'}
+                  onClick={() => setLanguage('bn')}
+                  className="px-1.5 lg:px-2.5 h-[30px] lg:h-[32px] rounded-[4px] font-medium cursor-pointer whitespace-nowrap transition-colors"
+                  style={{
+                    fontSize: '12px',
+                    backgroundColor: language === 'bn' ? 'var(--surface)' : 'transparent',
+                    color: language === 'bn' ? 'var(--text)' : 'var(--text-muted)',
+                    border:
+                      language === 'bn' ? '1px solid var(--border)' : '1px solid transparent',
+                  }}
+                >
+                  বাংলা
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={language === 'en'}
+                  onClick={() => setLanguage('en')}
+                  className="px-1.5 lg:px-2.5 h-[30px] lg:h-[32px] rounded-[4px] font-medium cursor-pointer whitespace-nowrap transition-colors"
+                  style={{
+                    fontSize: '12px',
+                    backgroundColor: language === 'en' ? 'var(--surface)' : 'transparent',
+                    color: language === 'en' ? 'var(--text)' : 'var(--text-muted)',
+                    border:
+                      language === 'en' ? '1px solid var(--border)' : '1px solid transparent',
+                  }}
+                >
+                  English
+                </button>
+              </div>
 
+              {/* Theme Toggle (Sun / Moon) */}
               <button
                 type="button"
                 onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-                title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-                aria-label="Toggle color theme"
-                className="inline-flex items-center justify-center p-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-[var(--text-primary)] min-h-[38px] min-w-[38px] cursor-pointer"
+                title={
+                  theme === 'light'
+                    ? shellCopy.topBar.switchToDark
+                    : shellCopy.topBar.switchToLight
+                }
+                aria-label={
+                  theme === 'light'
+                    ? shellCopy.topBar.switchToDark
+                    : shellCopy.topBar.switchToLight
+                }
+                className="inline-flex items-center justify-center w-[36px] h-[36px] lg:w-[38px] lg:h-[38px] rounded-[6px] border cursor-pointer transition-colors hover:border-[var(--accent)]"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                }}
               >
                 {theme === 'light' ? (
-                  <Moon className="w-4 h-4 text-[var(--accent-text)]" />
+                  <Moon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                 ) : (
-                  <Sun className="w-4 h-4 text-amber-400" />
+                  <Sun
+                    className="w-4 h-4"
+                    strokeWidth={1.75}
+                    style={{ color: 'var(--accent)' }}
+                    aria-hidden="true"
+                  />
                 )}
+              </button>
+
+              {/* Alerts Bell with Numeric Badge */}
+              <div ref={alertsBellRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setAlertsDropdownOpen((prev) => !prev)}
+                  aria-expanded={alertsDropdownOpen}
+                  aria-label={`${shellCopy.topBar.alertsButtonAria} (${shellAlertsSummary.count})`}
+                  className="relative inline-flex items-center justify-center w-[36px] h-[36px] lg:w-[38px] lg:h-[38px] rounded-[6px] border cursor-pointer transition-colors hover:border-[var(--accent)]"
+                  style={{
+                    backgroundColor: 'var(--surface-elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <Bell className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                  {shellAlertsSummary.count > 0 && (
+                    <span
+                      className="mono absolute -top-1.5 -right-1.5 min-w-[20px] h-[18px] px-1 rounded-[4px] font-bold flex items-center justify-center border"
+                      style={{
+                        fontSize: '11px',
+                        backgroundColor: shellAlertsSummary.hasCritical
+                          ? 'var(--critical)'
+                          : 'var(--warning)',
+                        borderColor: 'var(--surface)',
+                        color: theme === 'dark' ? '#0A0B0D' : '#FFFFFF',
+                      }}
+                    >
+                      {shellAlertsSummary.count}
+                    </span>
+                  )}
+                </button>
+
+                {alertsDropdownOpen && (
+                  <div
+                    className="absolute right-0 mt-1.5 w-80 max-w-[90vw] rounded-[6px] border z-50 overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                      boxShadow: 'none',
+                    }}
+                  >
+                    <div
+                      className="px-3.5 py-2.5 border-b flex items-center justify-between"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <span
+                        className="font-semibold"
+                        style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
+                      >
+                        {shellCopy.topBar.alertsHeading}
+                      </span>
+                      <span
+                        className="mono font-semibold"
+                        style={{ fontSize: '12px', color: 'var(--text-muted)' }}
+                      >
+                        {shellAlertsSummary.count}
+                      </span>
+                    </div>
+
+                    {shellAlertsSummary.items.length === 0 ? (
+                      <div
+                        className="p-4 text-center"
+                        style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}
+                      >
+                        {shellCopy.topBar.noActiveAlerts}
+                      </div>
+                    ) : (
+                      <div className="divide-y max-h-72 overflow-y-auto" style={{ borderColor: 'var(--border)' }}>
+                        {shellAlertsSummary.items.slice(0, 5).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setAlertsDropdownOpen(false);
+                              setActiveNav('alerts');
+                            }}
+                            className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--surface-elevated)] transition-colors cursor-pointer"
+                          >
+                            <div
+                              className="font-semibold truncate"
+                              style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}
+                            >
+                              {item.title}
+                            </div>
+                            <div
+                              className="mono mt-0.5"
+                              style={{
+                                fontSize: '12px',
+                                color:
+                                  item.severity === 'critical'
+                                    ? 'var(--critical)'
+                                    : 'var(--warning)',
+                              }}
+                            >
+                              {item.subtitle}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="p-2 border-t" style={{ borderColor: 'var(--border)' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAlertsDropdownOpen(false);
+                          setActiveNav('alerts');
+                        }}
+                        className="w-full min-h-[36px] rounded-[4px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)]"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text)',
+                          fontSize: '12px',
+                        }}
+                      >
+                        {shellCopy.topBar.viewAllAlerts}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* User Avatar */}
+              <button
+                type="button"
+                onClick={() => {
+                  setModalCompanyName(workspaceProfile.companyName);
+                  setModalCompanyCode(workspaceProfile.companyCode);
+                  initModalRole(currentActiveRole);
+                  setModalShift(workspaceProfile.selectedShift);
+                  setShowInlineCompanyForm(!workspaceProfile.companyCode);
+                  setShowAccountModal(true);
+                }}
+                aria-label={shellCopy.topBar.accountMenuAria}
+                title={user?.email || currentActiveRole}
+                className="mono inline-flex items-center justify-center w-[36px] h-[36px] lg:w-[38px] lg:h-[38px] rounded-[6px] border font-bold cursor-pointer transition-colors hover:border-[var(--accent)]"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                  fontSize: '12px',
+                }}
+              >
+                {userInitials}
               </button>
             </div>
           </div>
@@ -2030,10 +1790,21 @@ function FactoryMaintenanceShell() {
 
         {/* Unauthenticated / Local-Only Session Warning Banner */}
         {!isFirebaseAuthenticated && (
-          <div className="border-b border-[var(--badge-warning-border)] bg-[var(--badge-warning-bg)] text-[var(--badge-warning-text)]">
+          <div
+            className="no-print border-b"
+            style={{
+              backgroundColor: 'var(--surface-elevated)',
+              borderColor: 'var(--border)',
+              color: 'var(--text)',
+            }}
+          >
             <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2 min-w-0">
-                <Lock className="w-4 h-4 shrink-0" />
+                <Lock
+                  className="w-4 h-4 shrink-0"
+                  strokeWidth={1.75}
+                  style={{ color: 'var(--warning)' }}
+                />
                 <span>
                   <strong>Local Preview Only:</strong> Google Sign-In is not active, so changes are saved locally only.
                 </span>
@@ -2041,9 +1812,13 @@ function FactoryMaintenanceShell() {
               <button
                 type="button"
                 onClick={() =>
-                  signInWithGoogleAccountSelector(user.email || undefined, workspaceProfile)
+                  signInWithGoogleAccountSelector(user?.email || undefined, workspaceProfile)
                 }
-                className="px-3.5 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white font-semibold text-xs shrink-0 cursor-pointer"
+                className="px-3.5 min-h-[36px] rounded-[6px] font-semibold text-xs shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--on-accent)',
+                }}
               >
                 Verify Google Sign-In
               </button>
@@ -2053,12 +1828,12 @@ function FactoryMaintenanceShell() {
 
         {/* Global Broadcast Announcements */}
         {(plantData.globalAnnouncements || []).length > 0 && (
-          <div className="border-b border-[var(--border-color)] bg-[var(--bg-surface)]">
+          <div className="border-b" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}>
             <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 space-y-2">
               {(plantData.globalAnnouncements || []).map((notice) => (
                 <div
                   key={notice.id}
-                  className={`px-3.5 py-2.5 rounded-lg text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  className={`px-3.5 py-2.5 rounded-[6px] text-xs flex flex-wrap items-center justify-between gap-2 ${
                     notice.severity === 'Critical'
                       ? 'cmms-badge-critical'
                       : notice.severity === 'Warning'
@@ -2067,12 +1842,12 @@ function FactoryMaintenanceShell() {
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Megaphone className="w-4 h-4 shrink-0" />
+                    <Megaphone className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                     <span className="break-words">
                       <strong className="font-bold">{notice.title}:</strong> {notice.message}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tech font-semibold shrink-0">
+                  <span className="mono text-[11px] font-semibold shrink-0">
                     {notice.targetCompanyCode}
                   </span>
                 </div>
@@ -2082,23 +1857,23 @@ function FactoryMaintenanceShell() {
         )}
 
         {/* Active Screen Viewport */}
-        <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto p-3.5 sm:p-4 lg:p-5">
           {/* Official Print Header (Shown only during actual printing) */}
           <div className="print-only mb-6 pb-4 border-b-2 border-slate-800 text-black">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-lg font-bold uppercase tracking-wider text-black">
-                  {workspaceProfile.companyName} ({workspaceProfile.companyCode})
+                  {activeCompanyName} ({activeCompanyCode})
                 </div>
                 <div className="text-xs text-slate-700 font-mono">
                   MAINTEX Industrial CMMS &bull; Module:{' '}
-                  {NAV_ITEMS.find((n) => n.id === activeNav)?.label} &bull; Role:{' '}
+                  {shellCopy.sidebar.items[activeSidebarKey]} &bull; Role:{' '}
                   {currentActiveRole} ({currentActiveShift})
                 </div>
               </div>
               <div className="text-right text-xs font-mono text-slate-700">
                 <div>Printed: {new Date().toLocaleString()}</div>
-                <div>User: {user.email}</div>
+                <div>User: {user?.email || 'operator@maintex.local'}</div>
               </div>
             </div>
           </div>
@@ -2106,63 +1881,28 @@ function FactoryMaintenanceShell() {
           {activeNav === 'dashboard' && (
             <DashboardScreen
               data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
+              language={language}
+              companyName={activeCompanyName}
+              companyCode={activeCompanyCode}
               onNavigate={(sec) => {
                 if (sec === 'assets') setAssetFocus(null);
                 setActiveNav(sec);
               }}
-              onOpenSectionFolder={openSectionFolder}
               onOpenMachineFolder={openMachineFolder}
-            />
-          )}
-
-          {activeNav === 'companies' && isWebsiteSuperAdmin && (
-            <SuperAdminPanel
-              knownCompanies={allKnownCompanies}
-              activeCompanyCode={workspaceProfile.companyCode}
-              superAdminEmail={user.email || 'mdmahfuj0987@gmail.com'}
-              currentPlantData={plantData}
-              authedFetch={authedFetch}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onSelectCompanyWorkspace={async (companyCode, companyName) => {
-                await handleSwitchProfileAndRole({
-                  companyCode,
-                  companyName,
-                  role: currentActiveRole,
-                  shift: workspaceProfile.selectedShift,
-                });
-                setActiveNav('dashboard');
-              }}
-              onDeleteCompanyProfile={handleDeleteCompanyProfile}
-              onOpenCreateCompanyModal={() => {
-                setModalCompanyName('');
-                setModalCompanyCode('');
-                setModalRole('Plant Admin');
-                setModalShift(workspaceProfile.selectedShift);
-                setShowCompanyModal(true);
-              }}
-              onOpenScreenshotCard={(companyCode, companyName) => {
-                setScreenshotTarget({ companyCode, companyName });
-                setShowScreenshotModal(true);
-              }}
-              onRespondToUpdateRequest={(id, status, superAdminReply) =>
-                mutateAndRefresh(`/api/update-requests/${id}`, 'PATCH', {
-                  status,
-                  superAdminReply,
-                })
+              onCreatePreventiveSchedule={(p) =>
+                mutateAndRefresh('/api/preventive-schedules', 'POST', p)
               }
-              onRefreshGlobalState={async () => {
-                await fetchPlantState();
-              }}
+              onUpdatePreventiveSchedule={(id, p) =>
+                mutateAndRefresh(`/api/preventive-schedules/${id}`, 'PATCH', p)
+              }
             />
           )}
 
           {activeNav === 'assets' && (
             <AssetsScreen
               data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
+              companyName={activeCompanyName}
+              companyCode={activeCompanyCode}
               initialFocus={assetFocus}
               onClearInitialFocus={() => setAssetFocus(null)}
               onNavigate={(sec) => setActiveNav(sec)}
@@ -2174,6 +1914,9 @@ function FactoryMaintenanceShell() {
               onDeleteMachine={(id) => mutateAndRefresh(`/api/machines/${id}`, 'DELETE', {})}
               onUpdateRunningHours={(id, operatingHours) =>
                 mutateAndRefresh(`/api/machines/${id}/running-hours`, 'PATCH', { operatingHours })
+              }
+              onToggleMachineStatus={(id, status) =>
+                mutateAndRefresh(`/api/machines/${id}/status`, 'PATCH', { status })
               }
               onCreateComponent={(p) => mutateAndRefresh('/api/components', 'POST', p)}
               onUpdateComponent={(id, p) => mutateAndRefresh(`/api/components/${id}`, 'PATCH', p)}
@@ -2196,11 +1939,22 @@ function FactoryMaintenanceShell() {
             />
           )}
 
-          {activeNav === 'maintenance' && (
-            <MaintenanceScreen
+          {(activeNav === 'alerts' ||
+            activeNav === 'maintenance' ||
+            activeNav === 'complaints') && (
+            <AlertsScreen
+              key={activeNav}
               data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
+              language={language}
+              companyName={activeCompanyName}
+              companyCode={activeCompanyCode}
+              initialView={
+                activeNav === 'complaints'
+                  ? 'complaints'
+                  : activeNav === 'maintenance'
+                  ? 'maintenance'
+                  : 'queue'
+              }
               onNavigate={(sec) => setActiveNav(sec)}
               onOpenMachineFolder={openMachineFolder}
               onLogBreakdown={(p) => mutateAndRefresh('/api/breakdowns', 'POST', p)}
@@ -2223,18 +1977,17 @@ function FactoryMaintenanceShell() {
               onUpdateRunningHours={(id, operatingHours) =>
                 mutateAndRefresh(`/api/machines/${id}/running-hours`, 'PATCH', { operatingHours })
               }
-            />
-          )}
-
-          {activeNav === 'complaints' && (
-            <ComplaintsScreen
-              data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onOpenMachineFolder={openMachineFolder}
+              onToggleMachineStatus={(id, status) =>
+                mutateAndRefresh(`/api/machines/${id}/status`, 'PATCH', { status })
+              }
               onCreateComplaint={(p) => mutateAndRefresh('/api/complaints', 'POST', p)}
-              onAdvanceWorkflow={(id, workflowStage, assignedTo, workNotes, verifiedByProduction) =>
+              onAdvanceComplaintWorkflow={(
+                id,
+                workflowStage,
+                assignedTo,
+                workNotes,
+                verifiedByProduction
+              ) =>
                 mutateAndRefresh(`/api/complaints/${id}/stage`, 'PATCH', {
                   workflowStage,
                   assignedTo,
@@ -2245,219 +1998,479 @@ function FactoryMaintenanceShell() {
             />
           )}
 
-          {activeNav === 'store' && (
-            <StoreScreen
-              data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onOpenMachineFolder={openMachineFolder}
-              onIssueStock={(p) => mutateAndRefresh('/api/store/issue', 'POST', p)}
-              onReceiveStock={(p) => mutateAndRefresh('/api/store/receive', 'POST', p)}
-            />
-          )}
-
-          {activeNav === 'procurement' && (
-            <ProcurementScreen
-              data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onCreateRequisition={(p) =>
-                mutateAndRefresh('/api/procurement/requisitions', 'POST', p)
-              }
-              onApproveRequisition={(p) =>
-                mutateAndRefresh('/api/procurement/approvals', 'POST', p)
-              }
-            />
-          )}
-
-          {activeNav === 'users' && (
-            <UsersScreen
-              data={plantData}
-              currentCompanyName={workspaceProfile.companyName}
-              currentCompanyCode={workspaceProfile.companyCode}
-              currentRole={currentActiveRole}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onOpenSectionFolder={openSectionFolder}
-              onUpdateUserRole={(userId, role, departmentId, shift, rlsPolicyLevel) =>
-                mutateAndRefresh(`/api/users/${userId}/role`, 'PATCH', {
-                  role,
-                  departmentId,
-                  shift,
-                  rlsPolicyLevel,
-                })
-              }
-              onSwitchOwnRole={(role, shift) => handleSwitchProfileAndRole({ role, shift })}
-              onCreateDepartment={(p) => mutateAndRefresh('/api/departments', 'POST', p)}
-              onOpenCompanyModal={() => {
-                setModalCompanyName(workspaceProfile.companyName);
-                setModalCompanyCode(workspaceProfile.companyCode);
-                setModalRole(currentActiveRole);
-                setModalShift(workspaceProfile.selectedShift);
-                setShowCompanyModal(true);
-              }}
-              onLogoutCompany={handleLogoutCompany}
-            />
-          )}
-
-          {activeNav === 'activity' && (
-            <ActivityLogScreen
-              data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-            />
-          )}
-
-          {activeNav === 'reports' && (
-            <ReportsScreen
-              data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onOpenMachineFolder={openMachineFolder}
-            />
-          )}
-
-          {activeNav === 'documents' && (
-            <DocumentsScreen
-              data={plantData}
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onOpenMachineFolder={openMachineFolder}
-              onCreateDocument={(p) => mutateAndRefresh('/api/documents', 'POST', p)}
-            />
-          )}
-
-          {activeNav === 'update-requests' && (
-            <UpdateRequestsScreen
-              requests={plantData.updateRequests || []}
-              currentCompanyCode={workspaceProfile.companyCode}
-              currentCompanyName={workspaceProfile.companyName}
-              currentUserEmail={user.email || 'operator@factory.io'}
-              currentUserName={
-                plantData.currentUser?.displayName ||
-                user.displayName ||
-                (user.email ? user.email.split('@')[0] : 'Plant Operator')
-              }
-              currentUserRole={currentActiveRole}
-              isWebsiteSuperAdmin={isWebsiteSuperAdmin}
-              onNavigate={(sec) => setActiveNav(sec)}
-              onSubmitUpdateRequest={(payload) =>
-                mutateAndRefresh('/api/update-requests', 'POST', payload)
-              }
-              onRespondToUpdateRequest={(id, status, superAdminReply) =>
-                mutateAndRefresh(`/api/update-requests/${id}`, 'PATCH', {
-                  status,
-                  superAdminReply,
-                })
-              }
-            />
-          )}
-
-          {activeNav === 'instructions' && (
-            <InstructionsBookScreen
-              companyName={workspaceProfile.companyName}
-              companyCode={workspaceProfile.companyCode}
-              onNavigate={(sec) => setActiveNav(sec)}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Mobile Bottom Navigation Bar (1. Home, 2. Assets, 3. Maintenance, 4. Store, 5. More) */}
-      <nav aria-label="Mobile Navigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--bg-surface)] border-t border-[var(--border-color)] px-2 py-1.5 flex items-center justify-around shadow-2xl">
-        {[
-          { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-          { id: 'assets', label: 'Assets', icon: Cpu },
-          { id: 'maintenance', label: 'Maintenance', icon: Wrench },
-          { id: 'store', label: 'Store', icon: Boxes },
-          { id: 'more', label: 'More', icon: MoreHorizontal },
-        ].map((tab) => {
-          const isMore = tab.id === 'more';
-          const isActive = !isMore && activeNav === tab.id;
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                if (isMore) {
-                  setShowMoreModal(true);
-                } else {
-                  if (tab.id === 'assets') setAssetFocus(null);
-                  setActiveNav(tab.id as NavSectionId);
-                }
-              }}
-              className={`flex flex-col items-center justify-center py-1.5 px-3 rounded-xl min-w-[56px] min-h-[48px] transition-colors cursor-pointer ${
-                isActive
-                  ? 'text-[var(--accent-text)] font-bold'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Icon className="w-5 h-5 mb-1" />
-              <span className="text-[10px] tracking-tight">{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* More Menu Modal for Secondary Modules */}
-      <ModalShell
-        isOpen={showMoreModal}
-        onClose={() => setShowMoreModal(false)}
-        title="Plant Management & Support Modules"
-        subtitle="Access secondary operational tools and governance logs"
-        maxWidthClass="max-w-md"
-        footer={
-          <button
-            type="button"
-            onClick={() => setShowMoreModal(false)}
-            className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs font-semibold text-[var(--text-primary)] min-h-[40px] cursor-pointer"
-          >
-            Close
-          </button>
-        }
-      >
-        <div className="grid grid-cols-1 gap-2.5">
-          {visibleNavItems
-            .filter((item) => !['dashboard', 'assets', 'maintenance', 'store'].includes(item.id))
-            .map((item) => {
-              const Icon = item.icon;
-              const isActive = activeNav === item.id;
-              return (
+          {(activeNav === 'store' || activeNav === 'procurement') && (
+            <div className="space-y-4">
+              <div
+                className="inline-flex items-center p-1 rounded-[6px] border"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                }}
+              >
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => {
-                    setActiveNav(item.id);
-                    setShowMoreModal(false);
+                  onClick={() => setActiveNav('store')}
+                  className="px-3 min-h-[36px] rounded-[4px] font-semibold cursor-pointer"
+                  style={{
+                    fontSize: 'var(--text-label)',
+                    backgroundColor: activeNav === 'store' ? 'var(--surface)' : 'transparent',
+                    color: activeNav === 'store' ? 'var(--text)' : 'var(--text-muted)',
+                    border:
+                      activeNav === 'store' ? '1px solid var(--border)' : '1px solid transparent',
                   }}
-                  className={`w-full flex items-center justify-between p-3 rounded-xl border transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-color)] text-[var(--accent-text)] font-bold'
-                      : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent-color)]'
-                  }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-[var(--bg-secondary)] flex items-center justify-center text-[var(--accent-text)] shrink-0">
-                      <Icon className="w-4 h-4" />
+                  {shellCopy.subBar.sparePartsInventory}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('procurement')}
+                  className="px-3 min-h-[36px] rounded-[4px] font-semibold cursor-pointer"
+                  style={{
+                    fontSize: 'var(--text-label)',
+                    backgroundColor:
+                      activeNav === 'procurement' ? 'var(--surface)' : 'transparent',
+                    color: activeNav === 'procurement' ? 'var(--text)' : 'var(--text-muted)',
+                    border:
+                      activeNav === 'procurement'
+                        ? '1px solid var(--border)'
+                        : '1px solid transparent',
+                  }}
+                >
+                  {shellCopy.subBar.procurement}
+                </button>
+              </div>
+
+              {activeNav === 'store' ? (
+                <StoreScreen
+                  data={plantData}
+                  companyName={activeCompanyName}
+                  companyCode={activeCompanyCode}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onOpenMachineFolder={openMachineFolder}
+                  onIssueStock={(p) => mutateAndRefresh('/api/store/issue', 'POST', p)}
+                  onReceiveStock={(p) => mutateAndRefresh('/api/store/receive', 'POST', p)}
+                  onCreateComponent={(p) => mutateAndRefresh('/api/components', 'POST', p)}
+                  onCreateSparePart={(p) => mutateAndRefresh('/api/spare-parts', 'POST', p)}
+                  authedFetch={authedFetch}
+                />
+              ) : (
+                <ProcurementScreen
+                  data={plantData}
+                  companyName={activeCompanyName}
+                  companyCode={activeCompanyCode}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onCreateRequisition={(p) =>
+                    mutateAndRefresh('/api/procurement/requisitions', 'POST', p)
+                  }
+                  onApproveRequisition={(p) =>
+                    mutateAndRefresh('/api/procurement/approvals', 'POST', p)
+                  }
+                />
+              )}
+            </div>
+          )}
+
+          {(activeNav === 'reports' ||
+            activeNav === 'activity' ||
+            activeNav === 'documents') && (
+            <div className="space-y-4">
+              <div
+                className="inline-flex items-center p-1 rounded-[6px] border overflow-x-auto no-scrollbar max-w-full"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                {(
+                  [
+                    { id: 'reports', label: shellCopy.subBar.reportsAnalytics },
+                    { id: 'activity', label: shellCopy.subBar.activityLog },
+                    { id: 'documents', label: shellCopy.subBar.documents },
+                  ] as const
+                ).map((tab) => {
+                  const active = activeNav === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveNav(tab.id)}
+                      className="px-3 min-h-[36px] rounded-[4px] font-semibold whitespace-nowrap cursor-pointer"
+                      style={{
+                        fontSize: 'var(--text-label)',
+                        backgroundColor: active ? 'var(--surface)' : 'transparent',
+                        color: active ? 'var(--text)' : 'var(--text-muted)',
+                        border: active ? '1px solid var(--border)' : '1px solid transparent',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeNav === 'reports' && (
+                <ReportsScreen
+                  data={plantData}
+                  companyName={activeCompanyName}
+                  companyCode={activeCompanyCode}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onOpenMachineFolder={openMachineFolder}
+                />
+              )}
+              {activeNav === 'activity' && (
+                <ActivityLogScreen
+                  data={plantData}
+                  companyName={activeCompanyName}
+                  companyCode={activeCompanyCode}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                />
+              )}
+              {activeNav === 'documents' && (
+                <DocumentsScreen
+                  data={plantData}
+                  companyName={activeCompanyName}
+                  companyCode={activeCompanyCode}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onOpenMachineFolder={openMachineFolder}
+                  onCreateDocument={(p) => mutateAndRefresh('/api/documents', 'POST', p)}
+                />
+              )}
+            </div>
+          )}
+
+          {(activeNav === 'settings' ||
+            activeNav === 'users' ||
+            activeNav === 'update-requests' ||
+            activeNav === 'instructions' ||
+            activeNav === 'companies') && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h1
+                    className="font-bold tracking-tight"
+                    style={{
+                      fontFamily: 'var(--font-heading)',
+                      fontSize: 'var(--text-h2)',
+                      lineHeight: 'var(--leading-heading)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    {shellCopy.settingsScreen.title}
+                  </h1>
+                  <p className="mt-1" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
+                    {shellCopy.settingsScreen.subtitle}
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="inline-flex items-center p-1 rounded-[6px] border overflow-x-auto no-scrollbar max-w-full"
+                style={{
+                  backgroundColor: 'var(--surface-elevated)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                {(
+                  [
+                    { id: 'settings', label: shellCopy.settingsScreen.tabs.facility },
+                    { id: 'users', label: shellCopy.settingsScreen.tabs.crew },
+                    { id: 'update-requests', label: shellCopy.settingsScreen.tabs.support },
+                    { id: 'instructions', label: shellCopy.settingsScreen.tabs.instructions },
+                    ...(isWebsiteSuperAdmin
+                      ? [
+                          {
+                            id: 'companies' as const,
+                            label: shellCopy.settingsScreen.tabs.superAdmin,
+                          },
+                        ]
+                      : []),
+                  ] as const
+                ).map((tab) => {
+                  const active = activeNav === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveNav(tab.id)}
+                      className="px-3 min-h-[36px] rounded-[4px] font-semibold whitespace-nowrap cursor-pointer"
+                      style={{
+                        fontSize: 'var(--text-label)',
+                        backgroundColor: active ? 'var(--surface)' : 'transparent',
+                        color: active ? 'var(--text)' : 'var(--text-muted)',
+                        border: active ? '1px solid var(--border)' : '1px solid transparent',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeNav === 'settings' && (
+                <div
+                  className="rounded-[6px] border p-5 sm:p-6 space-y-5"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <div
+                    className="font-bold"
+                    style={{ fontSize: 'var(--text-base)', color: 'var(--text)' }}
+                  >
+                    {shellCopy.settingsScreen.facilityCardTitle}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div
+                      className="p-3.5 rounded-[6px] border"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                        {shellCopy.settingsScreen.companyNameLabel}
+                      </div>
+                      <div className="font-semibold mt-1 truncate" style={{ color: 'var(--text)' }}>
+                        {activeCompanyName}
+                      </div>
                     </div>
-                    <div className="text-left">
-                      <div className="text-xs font-bold">{item.label}</div>
-                      <div className="text-[11px] text-[var(--text-secondary)]">
-                        {item.group} Module
+                    <div
+                      className="p-3.5 rounded-[6px] border"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                        {shellCopy.settingsScreen.companyCodeLabel}
+                      </div>
+                      <div
+                        className="mono font-semibold mt-1 truncate"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        {activeCompanyCode}
+                      </div>
+                    </div>
+                    <div
+                      className="p-3.5 rounded-[6px] border"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                        {shellCopy.settingsScreen.activeRoleLabel}
+                      </div>
+                      <div className="font-semibold mt-1 truncate" style={{ color: 'var(--text)' }}>
+                        {currentActiveRole}
+                      </div>
+                    </div>
+                    <div
+                      className="p-3.5 rounded-[6px] border"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                        {shellCopy.settingsScreen.activeShiftLabel}
+                      </div>
+                      <div className="mono font-semibold mt-1 truncate" style={{ color: 'var(--text)' }}>
+                        {currentActiveShift}
                       </div>
                     </div>
                   </div>
-                  <span className="text-xs font-semibold text-[var(--accent-text)]">&rarr;</span>
-                </button>
-              );
-            })}
-        </div>
-      </ModalShell>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalCompanyName(workspaceProfile.companyName);
+                        setModalCompanyCode(workspaceProfile.companyCode);
+                        initModalRole(currentActiveRole);
+                        setModalShift(workspaceProfile.selectedShift);
+                        setShowCompanyModal(true);
+                      }}
+                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                        fontSize: 'var(--text-sm)',
+                      }}
+                    >
+                      <Building2 className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{shellCopy.settingsScreen.switchFacilityBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleManualBackupSync}
+                      disabled={syncing}
+                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                        fontSize: 'var(--text-sm)',
+                      }}
+                    >
+                      {syncing ? (
+                        <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.75} />
+                      ) : (
+                        <CloudUpload className="w-4 h-4" strokeWidth={1.75} />
+                      )}
+                      <span>{shellCopy.settingsScreen.syncCloudBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScreenshotTarget({
+                          companyName: workspaceProfile.companyName,
+                          companyCode: workspaceProfile.companyCode,
+                        });
+                        setShowScreenshotModal(true);
+                      }}
+                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                        fontSize: 'var(--text-sm)',
+                      }}
+                    >
+                      <Camera className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{shellCopy.settingsScreen.accessCardBtn}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleLogoutCompany}
+                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--surface-elevated)',
+                        borderColor: 'var(--critical)',
+                        color: 'var(--critical)',
+                        fontSize: 'var(--text-sm)',
+                      }}
+                    >
+                      <LogOut className="w-4 h-4" strokeWidth={1.75} />
+                      <span>{shellCopy.settingsScreen.logoutFacilityBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeNav === 'users' && (
+                <UsersScreen
+                  data={plantData}
+                  currentCompanyName={activeCompanyName}
+                  currentCompanyCode={activeCompanyCode}
+                  currentRole={currentActiveRole}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onOpenSectionFolder={openSectionFolder}
+                  onUpdateUserRole={(userId, role, departmentId, shift, rlsPolicyLevel) =>
+                    mutateAndRefresh(`/api/users/${userId}/role`, 'PATCH', {
+                      role,
+                      departmentId,
+                      shift,
+                      rlsPolicyLevel,
+                    })
+                  }
+                  onSwitchOwnRole={(role, shift) => handleSwitchProfileAndRole({ role, shift })}
+                  onCreateDepartment={(p) => mutateAndRefresh('/api/departments', 'POST', p)}
+                  onOpenCompanyModal={() => {
+                    setModalCompanyName(workspaceProfile.companyName);
+                    setModalCompanyCode(workspaceProfile.companyCode);
+                    initModalRole(currentActiveRole);
+                    setModalShift(workspaceProfile.selectedShift);
+                    setShowCompanyModal(true);
+                  }}
+                  onLogoutCompany={handleLogoutCompany}
+                />
+              )}
+
+              {activeNav === 'update-requests' && (
+                <UpdateRequestsScreen
+                  requests={plantData.updateRequests || []}
+                  currentCompanyCode={activeCompanyCode}
+                  currentCompanyName={activeCompanyName}
+                  currentUserEmail={user?.email || 'operator@maintex.local'}
+                  currentUserName={
+                    plantData.currentUser?.displayName ||
+                    user?.displayName ||
+                    (user?.email ? user.email.split('@')[0] : 'Operator')
+                  }
+                  currentUserRole={currentActiveRole}
+                  isWebsiteSuperAdmin={isWebsiteSuperAdmin}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onSubmitUpdateRequest={(payload) =>
+                    mutateAndRefresh('/api/update-requests', 'POST', payload)
+                  }
+                  onRespondToUpdateRequest={(id, status, superAdminReply) =>
+                    mutateAndRefresh(`/api/update-requests/${id}`, 'PATCH', {
+                      status,
+                      superAdminReply,
+                    })
+                  }
+                />
+              )}
+
+              {activeNav === 'instructions' && (
+                <InstructionsBookScreen
+                  companyName={activeCompanyName}
+                  companyCode={activeCompanyCode}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                />
+              )}
+
+              {activeNav === 'companies' && isWebsiteSuperAdmin && (
+                <SuperAdminPanel
+                  knownCompanies={allKnownCompanies}
+                  activeCompanyCode={workspaceProfile.companyCode}
+                  superAdminEmail={user?.email || 'mdmahfuj0987@gmail.com'}
+                  currentPlantData={plantData}
+                  authedFetch={authedFetch}
+                  onNavigate={(sec) => setActiveNav(sec)}
+                  onSelectCompanyWorkspace={async (companyCode, companyName) => {
+                    await handleSwitchProfileAndRole({
+                      companyCode,
+                      companyName,
+                      role: currentActiveRole,
+                      shift: workspaceProfile.selectedShift,
+                    });
+                    setActiveNav('dashboard');
+                  }}
+                  onDeleteCompanyProfile={handleDeleteCompanyProfile}
+                  onOpenCreateCompanyModal={() => {
+                    setModalCompanyName('');
+                    setModalCompanyCode('');
+                    initModalRole('GM');
+                    setModalShift(workspaceProfile.selectedShift);
+                    setShowCompanyModal(true);
+                  }}
+                  onOpenScreenshotCard={(companyCode, companyName) => {
+                    setScreenshotTarget({ companyCode, companyName });
+                    setShowScreenshotModal(true);
+                  }}
+                  onRespondToUpdateRequest={(id, status, superAdminReply) =>
+                    mutateAndRefresh(`/api/update-requests/${id}`, 'PATCH', {
+                      status,
+                      superAdminReply,
+                    })
+                  }
+                  onRefreshGlobalState={async () => {
+                    await fetchPlantState();
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </main>
+      </div>
 
       {/* Multi-Company Workspace & Role Switcher Modal */}
       <ModalShell
@@ -2495,10 +2508,15 @@ function FactoryMaintenanceShell() {
                 type="button"
                 disabled={syncing}
                 onClick={async () => {
+                  const cleanRole = modalRole.trim().slice(0, 80);
+                  if (!cleanRole || cleanRole === CUSTOM_ROLE_SENTINEL) {
+                    setApiError('Please select a role or type your role in your industry.');
+                    return;
+                  }
                   const ok = await handleVerifyGmailAndLoginCompany(
                     modalCompanyName,
                     modalCompanyCode,
-                    modalRole,
+                    cleanRole,
                     modalShift
                   );
                   if (ok) setShowCompanyModal(false);
@@ -2512,6 +2530,11 @@ function FactoryMaintenanceShell() {
                 type="button"
                 disabled={syncing}
                 onClick={async () => {
+                  const cleanRole = modalRole.trim().slice(0, 80);
+                  if (!cleanRole || cleanRole === CUSTOM_ROLE_SENTINEL) {
+                    setApiError('Please select a role or type your role in your industry.');
+                    return;
+                  }
                   const finalName = modalCompanyName.trim() || modalCompanyCode.trim();
                   const finalCode = formatCompanyCode(modalCompanyCode || modalCompanyName);
                   if (
@@ -2529,11 +2552,11 @@ function FactoryMaintenanceShell() {
                     await handleSwitchProfileAndRole({
                       companyName: finalName,
                       companyCode: finalCode,
-                      role: modalRole,
+                      role: cleanRole,
                       shift: modalShift,
                     });
                     setShowCompanyModal(false);
-                    if (modalRole.toLowerCase().includes('admin')) {
+                    if (cleanRole.toLowerCase().includes('admin')) {
                       setScreenshotTarget({
                         companyName: finalName,
                         companyCode: finalCode,
@@ -2544,7 +2567,7 @@ function FactoryMaintenanceShell() {
                     // surfaced via apiError
                   }
                 }}
-                className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+                className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
               >
                 {syncing
                   ? 'Saving...'
@@ -2674,8 +2697,23 @@ function FactoryMaintenanceShell() {
                 Your Role in This Company
               </label>
               <select
-                value={modalRole}
-                onChange={(e) => setModalRole(e.target.value)}
+                value={
+                  modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)
+                    ? CUSTOM_ROLE_SENTINEL
+                    : modalRole
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === CUSTOM_ROLE_SENTINEL) {
+                    setModalCustomRoleMode(true);
+                    if ((PLANT_ROLES as readonly string[]).includes(modalRole)) {
+                      setModalRole('');
+                    }
+                  } else {
+                    setModalCustomRoleMode(false);
+                    setModalRole(val);
+                  }
+                }}
                 className="w-full cmms-input px-3.5 py-2 text-xs min-h-[40px]"
               >
                 {PLANT_ROLES.map((r) => (
@@ -2683,6 +2721,7 @@ function FactoryMaintenanceShell() {
                     {r}
                   </option>
                 ))}
+                <option value={CUSTOM_ROLE_SENTINEL}>Custom (Type your role)</option>
               </select>
             </div>
             <div>
@@ -2702,6 +2741,21 @@ function FactoryMaintenanceShell() {
               </select>
             </div>
           </div>
+          {(modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)) && (
+            <div>
+              <label className="block font-semibold text-[var(--text-secondary)] mb-1">
+                Custom Industry Role
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={(PLANT_ROLES as readonly string[]).includes(modalRole) ? '' : modalRole}
+                onChange={(e) => setModalRole(e.target.value)}
+                placeholder="Type your role (e.g. Chief Boiler Engineer)"
+                className="w-full cmms-input px-3.5 py-2 text-xs min-h-[40px]"
+              />
+            </div>
+          )}
 
           {(apiError || authError) && (
             <div className="p-3 rounded-xl cmms-badge-critical text-xs break-words">
@@ -2716,7 +2770,7 @@ function FactoryMaintenanceShell() {
         isOpen={showScreenshotModal}
         companyName={screenshotTarget?.companyName || workspaceProfile.companyName}
         companyCode={screenshotTarget?.companyCode || workspaceProfile.companyCode}
-        adminEmail={user.email || 'admin@factory.io'}
+        adminEmail={user?.email || 'admin@factory.io'}
         role={currentActiveRole}
         shift={workspaceProfile.selectedShift}
         onConfirmScreenshotTaken={() => {
@@ -2790,11 +2844,11 @@ function FactoryMaintenanceShell() {
                   onClick={() => {
                     setModalCompanyName('');
                     setModalCompanyCode('');
-                    setModalRole(currentActiveRole);
+                    initModalRole(currentActiveRole);
                     setModalShift(workspaceProfile.selectedShift);
                     setShowInlineCompanyForm((prev) => !prev);
                   }}
-                  className="py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[38px] cursor-pointer"
+                  className="py-2 px-3 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[38px] cursor-pointer"
                 >
                   <Building2 className="w-3.5 h-3.5" />
                   <span>{showInlineCompanyForm ? 'Hide Form' : 'Switch / New'}</span>
@@ -2884,8 +2938,23 @@ function FactoryMaintenanceShell() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select
-                  value={modalRole}
-                  onChange={(e) => setModalRole(e.target.value)}
+                  value={
+                    modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)
+                      ? CUSTOM_ROLE_SENTINEL
+                      : modalRole
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === CUSTOM_ROLE_SENTINEL) {
+                      setModalCustomRoleMode(true);
+                      if ((PLANT_ROLES as readonly string[]).includes(modalRole)) {
+                        setModalRole('');
+                      }
+                    } else {
+                      setModalCustomRoleMode(false);
+                      setModalRole(val);
+                    }
+                  }}
                   className="w-full cmms-input px-3 py-2 text-xs"
                 >
                   {PLANT_ROLES.map((r) => (
@@ -2893,6 +2962,7 @@ function FactoryMaintenanceShell() {
                       {r}
                     </option>
                   ))}
+                  <option value={CUSTOM_ROLE_SENTINEL}>Custom (Type your role)</option>
                 </select>
                 <select
                   value={modalShift}
@@ -2906,6 +2976,16 @@ function FactoryMaintenanceShell() {
                   ))}
                 </select>
               </div>
+              {(modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)) && (
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={(PLANT_ROLES as readonly string[]).includes(modalRole) ? '' : modalRole}
+                  onChange={(e) => setModalRole(e.target.value)}
+                  placeholder="Type your custom industry role"
+                  className="w-full cmms-input px-3 py-2 text-xs"
+                />
+              )}
               {(apiError || authError) && (
                 <div className="p-2.5 rounded-lg cmms-badge-critical text-xs break-words">
                   {apiError || authError}
@@ -2916,10 +2996,15 @@ function FactoryMaintenanceShell() {
                   type="button"
                   disabled={syncing}
                   onClick={async () => {
+                    const cleanRole = modalRole.trim().slice(0, 80);
+                    if (!cleanRole || cleanRole === CUSTOM_ROLE_SENTINEL) {
+                      setApiError('Please select a role or type your role in your industry.');
+                      return;
+                    }
                     const ok = await handleVerifyGmailAndLoginCompany(
                       modalCompanyName,
                       modalCompanyCode,
-                      modalRole,
+                      cleanRole,
                       modalShift
                     );
                     if (ok) setShowInlineCompanyForm(false);
@@ -2933,6 +3018,11 @@ function FactoryMaintenanceShell() {
                   type="button"
                   disabled={syncing}
                   onClick={async () => {
+                    const cleanRole = modalRole.trim().slice(0, 80);
+                    if (!cleanRole || cleanRole === CUSTOM_ROLE_SENTINEL) {
+                      setApiError('Please select a role or type your role in your industry.');
+                      return;
+                    }
                     const finalName = modalCompanyName.trim() || modalCompanyCode.trim();
                     const finalCode = formatCompanyCode(modalCompanyCode || modalCompanyName);
                     if (
@@ -2950,7 +3040,7 @@ function FactoryMaintenanceShell() {
                       await handleSwitchProfileAndRole({
                         companyName: finalName,
                         companyCode: finalCode,
-                        role: modalRole,
+                        role: cleanRole,
                         shift: modalShift,
                       });
                       setShowInlineCompanyForm(false);
@@ -2958,7 +3048,7 @@ function FactoryMaintenanceShell() {
                       // surfaced via apiError
                     }
                   }}
-                  className="py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white font-semibold min-h-[38px] cursor-pointer"
+                  className="py-2 px-3 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--on-accent)] font-semibold min-h-[38px] cursor-pointer"
                 >
                   {syncing ? 'Saving...' : 'Save & Select'}
                 </button>
@@ -2983,7 +3073,7 @@ function FactoryMaintenanceShell() {
             <button
               type="button"
               onClick={() => {
-                void signInWithGoogleAccountSelector(user.email || undefined, workspaceProfile);
+                void signInWithGoogleAccountSelector(user?.email || undefined, workspaceProfile);
               }}
               className="w-full py-2 px-3 rounded-lg cmms-badge-warning text-xs font-semibold cursor-pointer"
             >
@@ -2994,7 +3084,7 @@ function FactoryMaintenanceShell() {
           <div className="space-y-2 max-h-56 overflow-y-auto">
             {(() => {
               const accountMap = new Map<string, { email: string; subtitle: string }>();
-              if (user.email) {
+              if (user?.email) {
                 accountMap.set(user.email.toLowerCase(), {
                   email: user.email,
                   subtitle: isFirebaseAuthenticated
@@ -3006,7 +3096,7 @@ function FactoryMaintenanceShell() {
                 const key = acc.email.toLowerCase();
                 if (!accountMap.has(key)) {
                   accountMap.set(key, { email: acc.email, subtitle: acc.deviceSource });
-                } else if (key === user.email?.toLowerCase()) {
+                } else if (key === user?.email?.toLowerCase()) {
                   accountMap.set(key, {
                     email: acc.email,
                     subtitle: `${acc.deviceSource} · ${currentActiveRole}`,
@@ -3027,7 +3117,7 @@ function FactoryMaintenanceShell() {
                 }
               }
               return Array.from(accountMap.values()).map((acc) => {
-                const isCurrent = acc.email.toLowerCase() === user.email?.toLowerCase();
+                const isCurrent = acc.email.toLowerCase() === user?.email?.toLowerCase();
                 return (
                   <div
                     key={acc.email}
@@ -3076,54 +3166,13 @@ function FactoryMaintenanceShell() {
               await switchGmailAccount();
               setShowAccountModal(false);
             }}
-            className="w-full py-2.5 px-4 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-2 min-h-[42px] cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold flex items-center justify-center gap-2 min-h-[42px] cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
             <span>Add / Choose Another Gmail Account</span>
           </button>
         </div>
       </ModalShell>
-
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-color)] lg:hidden no-print">
-        <div className="grid grid-cols-5 items-center h-14 px-1 max-w-lg mx-auto">
-          {[
-            { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-            { id: 'assets', label: 'Assets', icon: Cpu },
-            { id: 'maintenance', label: 'Maintain', icon: Wrench },
-            { id: 'store', label: 'Store', icon: Boxes },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeNav === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  if (tab.id === 'assets') setAssetFocus(null);
-                  setActiveNav(tab.id as NavSectionId);
-                }}
-                className={`flex flex-col items-center justify-center py-1 gap-0.5 text-[10px] font-semibold transition-colors min-h-[44px] cursor-pointer ${
-                  isActive
-                    ? 'text-[var(--accent-text)] font-bold'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="truncate max-w-[56px] leading-tight">{tab.label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className="flex flex-col items-center justify-center py-1 gap-0.5 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] min-h-[44px] cursor-pointer"
-          >
-            <MoreHorizontal className="w-5 h-5" />
-            <span className="truncate max-w-[56px] leading-tight">More</span>
-          </button>
-        </div>
-      </nav>
     </div>
   );
 }

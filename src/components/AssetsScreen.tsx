@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Cpu,
   FileText,
   Flame,
@@ -12,7 +13,9 @@ import {
   Gauge,
   History,
   Layers,
+  Pause,
   Pencil,
+  Play,
   Plus,
   Search,
   Settings2,
@@ -20,6 +23,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ASSET_TYPES,
+  AssetType,
   ComponentItem,
   Machine,
   NavSectionId,
@@ -28,6 +33,10 @@ import {
   Section,
   SparePart,
   computeRunningHourPmStatus,
+  formatElapsedSession,
+  formatRunningHours,
+  getEffectiveMachineRunningHours,
+  sanitizeAssetType,
 } from '../types.ts';
 import {
   BreadcrumbBar,
@@ -63,6 +72,7 @@ interface AssetsScreenProps {
   onUpdateMachine: (id: number, payload: any) => Promise<void>;
   onDeleteMachine: (id: number) => Promise<void>;
   onUpdateRunningHours: (id: number, operatingHours: number) => Promise<void>;
+  onToggleMachineStatus?: (id: number, status: string) => Promise<void>;
   onCreateComponent: (payload: any) => Promise<void>;
   onUpdateComponent: (id: number, payload: any) => Promise<void>;
   onDeleteComponent: (id: number) => Promise<void>;
@@ -85,7 +95,7 @@ type DeleteTarget =
   | { type: 'schedule'; id: number; name: string; code: string }
   | null;
 
-const PM_INTERVAL_PRESETS = [250, 500, 1000, 2000, 4000, 8000];
+
 
 export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   data,
@@ -101,6 +111,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   onUpdateMachine,
   onDeleteMachine,
   onUpdateRunningHours,
+  onToggleMachineStatus,
   onCreateComponent,
   onUpdateComponent,
   onDeleteComponent,
@@ -126,30 +137,48 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   >('components');
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [assetTypeFilter, setAssetTypeFilter] = useState<'all' | AssetType>('all');
   const [modalType, setModalType] = useState<ModalEntityType>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingInitialHours, setEditingInitialHours] = useState<number | null>(null);
   const [formStep, setFormStep] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Inline Running Hour meter state for active machine
+  // Live 1-second tick for Running machines
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const hasRunningMachine = useMemo(
+    () => data.machines.some((m) => m.status === 'Running'),
+    [data.machines]
+  );
+  useEffect(() => {
+    if (!hasRunningMachine) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasRunningMachine]);
+
+  // Inline Running Hour meter & status toggle state
   const [runningHrInput, setRunningHrInput] = useState<string>('');
   const [savingRunningHr, setSavingRunningHr] = useState(false);
+  const [togglingStatusId, setTogglingStatusId] = useState<number | null>(null);
 
   // Delete confirmation dialog state
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Scheduled Maintenance modal (Create/Edit inside Machine Hub)
+  // Scheduled Maintenance Counter modal (Create/Edit inside Machine Hub)
   const [pmModalOpen, setPmModalOpen] = useState(false);
   const [editingPmId, setEditingPmId] = useState<number | null>(null);
   const [pmError, setPmError] = useState<string | null>(null);
+  const [pmRemainingManuallyEdited, setPmRemainingManuallyEdited] = useState(false);
   const [pmForm, setPmForm] = useState({
-    scheduleCode: '',
+    counterNumber: 1,
+    scheduleCode: 'Counter 1',
     machineId: 0,
     title: '',
-    intervalHours: 500,
-    nextDueRunningHr: 500,
+    intervalHours: 2000,
+    remainingHours: '2000',
     assignedEngineer: '',
     nextDueDate: new Date().toISOString().slice(0, 10),
     estimatedHours: 4,
@@ -206,7 +235,8 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
 
   useEffect(() => {
     if (activeMachine) {
-      setRunningHrInput(String(activeMachine.operatingHours ?? 0));
+      const effectiveHr = getEffectiveMachineRunningHours(activeMachine, Date.now());
+      setRunningHrInput(String(Math.round(effectiveHr * 10) / 10));
     }
   }, [activeMachine]);
 
@@ -223,6 +253,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   const [mchForm, setMchForm] = useState({
     code: '',
     name: '',
+    assetType: 'Machine' as AssetType,
     sectionId: 0,
     manufacturer: '',
     modelNumber: '',
@@ -241,6 +272,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
     specification: '',
     condition: 'Optimal',
     installedDate: new Date().toISOString().slice(0, 10),
+    nameplatePartNumber: '',
   });
 
   const [spForm, setSpForm] = useState({
@@ -257,7 +289,22 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
     leadTimeDays: 7,
     initialStock: 5,
     binLocation: 'BIN-01',
+    lifecycleStatus: 'Active' as 'Active' | 'Phase-out / Obsolete' | 'Discontinued',
+    replacementPartNumber: '',
   });
+
+  const renderPartLifecycleBadge = (status?: string, replacement?: string) => {
+    if (!status || status === 'Active') return null;
+    const isObsolete = status.includes('Obsolete') || status.includes('Phase-out');
+    const badgeClass = isObsolete 
+      ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+      : 'bg-red-500/15 text-red-400 border border-red-500/30';
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${badgeClass}`} title={replacement ? `Alternative / Replacement Part: ${replacement}` : undefined}>
+        ⚠️ {status} {replacement ? `(Alt: ${replacement})` : ''}
+      </span>
+    );
+  };
 
   const getStockQtyForPart = (partId: number) =>
     data.spareStock.find((s) => s.sparePartId === partId)?.quantityOnHand ?? 0;
@@ -267,6 +314,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
 
   const openCreateModal = (type: ModalEntityType) => {
     setEditingId(null);
+    setEditingInitialHours(null);
     setFormStep(0);
     setFormError(null);
     if (type === 'section') {
@@ -279,15 +327,17 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
         status: 'Operational',
       });
     } else if (type === 'machine') {
+      const defaultType: AssetType = assetTypeFilter === 'Engine' ? 'Engine' : 'Machine';
       setMchForm({
-        code: `MCH-${String(101 + data.machines.length)}`,
+        code: `${defaultType === 'Engine' ? 'ENG' : 'MCH'}-${String(101 + data.machines.length)}`,
         name: '',
+        assetType: defaultType,
         sectionId: selectedSectionId || data.sections[0]?.id || 0,
         manufacturer: '',
         modelNumber: '',
         serialNumber: `SN-${Math.floor(100000 + Math.random() * 900000)}`,
         criticality: 'Critical',
-        status: 'Running',
+        status: 'Stopped',
         operatingHours: 0,
         installedDate: new Date().toISOString().slice(0, 10),
       });
@@ -300,6 +350,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
         specification: '',
         condition: 'Optimal',
         installedDate: new Date().toISOString().slice(0, 10),
+        nameplatePartNumber: '',
       });
     } else if (type === 'spare_part') {
       setSpForm({
@@ -316,6 +367,8 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
         leadTimeDays: 7,
         initialStock: 6,
         binLocation: 'BIN-01',
+        lifecycleStatus: 'Active',
+        replacementPartNumber: '',
       });
     }
     setModalType(type);
@@ -337,19 +390,22 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   };
 
   const openEditMachine = (m: Machine) => {
+    const liveHr = Math.round(getEffectiveMachineRunningHours(m, Date.now()) * 10) / 10;
     setEditingId(m.id);
+    setEditingInitialHours(liveHr);
     setFormStep(0);
     setFormError(null);
     setMchForm({
       code: m.code,
       name: m.name,
+      assetType: sanitizeAssetType(m.assetType),
       sectionId: m.sectionId,
       manufacturer: m.manufacturer || '',
       modelNumber: m.modelNumber || '',
       serialNumber: m.serialNumber || '',
       criticality: m.criticality || 'Critical',
-      status: m.status || 'Running',
-      operatingHours: m.operatingHours || 0,
+      status: m.status || 'Stopped',
+      operatingHours: liveHr,
       installedDate: m.installedDate || new Date().toISOString().slice(0, 10),
     });
     setModalType('machine');
@@ -367,6 +423,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       specification: c.specification || '',
       condition: c.condition || 'Optimal',
       installedDate: c.installedDate || new Date().toISOString().slice(0, 10),
+      nameplatePartNumber: c.nameplatePartNumber || '',
     });
     setModalType('component');
   };
@@ -389,6 +446,8 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       leadTimeDays: sp.leadTimeDays || 7,
       initialStock: getStockQtyForPart(sp.id),
       binLocation: getBinForPart(sp.id),
+      lifecycleStatus: sp.lifecycleStatus || 'Active',
+      replacementPartNumber: sp.replacementPartNumber || '',
     });
     setModalType('spare_part');
   };
@@ -406,7 +465,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       }
     } else if (modalType === 'machine') {
       if (formStep === 0 && (!mchForm.code.trim() || !mchForm.name.trim())) {
-        setFormError('Please enter a Machine Code and Machine Name.');
+        setFormError(`Please enter a ${mchForm.assetType} Code and ${mchForm.assetType} Name.`);
         return false;
       }
       if (formStep === 1 && (!mchForm.manufacturer.trim() || !mchForm.modelNumber.trim())) {
@@ -415,7 +474,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       }
     } else if (modalType === 'component') {
       if (formStep === 0 && (!cmpForm.code.trim() || !cmpForm.name.trim())) {
-        setFormError('Please enter a Component Code and Component Name.');
+        setFormError('Please enter an Item Code and Component Name.');
         return false;
       }
       if (formStep === 1 && !cmpForm.specification.trim()) {
@@ -424,7 +483,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       }
     } else if (modalType === 'spare_part') {
       if (formStep === 0 && (!spForm.partNumber.trim() || !spForm.name.trim())) {
-        setFormError('Please enter a Part Number and Part Name.');
+        setFormError('Please enter a Part / Nameplate Number and Part Name.');
         return false;
       }
       if (formStep === 1 && (!spForm.binLocation.trim() || spForm.unitCost < 0)) {
@@ -454,11 +513,25 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
         if (editingId) await onUpdateSection(editingId, payload);
         else await onCreateSection(payload);
       } else if (modalType === 'machine') {
-        const payload = {
-          ...mchForm,
+        const hoursEdited =
+          !editingId ||
+          editingInitialHours === null ||
+          Number(mchForm.operatingHours) !== editingInitialHours;
+        const payload: any = {
+          code: mchForm.code,
+          name: mchForm.name,
+          assetType: sanitizeAssetType(mchForm.assetType),
           sectionId: Number(mchForm.sectionId) || selectedSectionId || data.sections[0]?.id || 1,
-          operatingHours: Math.max(0, Number(mchForm.operatingHours) || 0),
+          manufacturer: mchForm.manufacturer,
+          modelNumber: mchForm.modelNumber,
+          serialNumber: mchForm.serialNumber,
+          criticality: mchForm.criticality,
+          status: mchForm.status,
+          installedDate: mchForm.installedDate,
         };
+        if (hoursEdited) {
+          payload.operatingHours = Math.max(0, Number(mchForm.operatingHours) || 0);
+        }
         if (editingId) await onUpdateMachine(editingId, payload);
         else await onCreateMachine(payload);
       } else if (modalType === 'component') {
@@ -479,12 +552,15 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
           leadTimeDays: Math.max(0, Number(spForm.leadTimeDays) || 7),
           initialStock: Math.max(0, Number(spForm.initialStock) || 0),
           availableStock: Math.max(0, Number(spForm.initialStock) || 0),
+          lifecycleStatus: spForm.lifecycleStatus,
+          replacementPartNumber: spForm.replacementPartNumber.trim(),
         };
         if (editingId) await onUpdateSparePart(editingId, payload);
         else await onCreateSparePart(payload);
       }
       setModalType(null);
       setEditingId(null);
+      setEditingInitialHours(null);
     } catch (err: any) {
       setFormError(err?.message || 'Failed to save record.');
     } finally {
@@ -492,20 +568,25 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
     }
   };
 
-  // Scheduled Maintenance handlers inside Machine Hub
+  // Scheduled Maintenance Counter handlers inside Machine Hub
   const openAddScheduleModal = (machine: Machine) => {
-    const interval = 500;
-    const currentHr = machine.operatingHours || 0;
+    const interval = 2000;
+    const existingForMachine = data.preventiveSchedules.filter((p) => p.machineId === machine.id);
+    const nextNum =
+      Math.max(
+        existingForMachine.length,
+        existingForMachine.reduce((mx, p) => Math.max(mx, Number(p.counterNumber) || 0), 0)
+      ) + 1;
     setEditingPmId(null);
     setPmError(null);
+    setPmRemainingManuallyEdited(false);
     setPmForm({
-      scheduleCode: `PM-${machine.code.slice(-4)}-${String(
-        data.preventiveSchedules.filter((p) => p.machineId === machine.id).length + 1
-      ).padStart(2, '0')}`,
+      counterNumber: nextNum,
+      scheduleCode: `Counter ${nextNum}`,
       machineId: machine.id,
       title: '',
       intervalHours: interval,
-      nextDueRunningHr: currentHr + interval,
+      remainingHours: String(interval),
       assignedEngineer: '',
       nextDueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
       estimatedHours: 4,
@@ -516,19 +597,22 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
 
   const openEditScheduleModal = (pm: PreventiveSchedule) => {
     const machine = data.machines.find((m) => m.id === pm.machineId);
+    const effectiveHr = machine ? getEffectiveMachineRunningHours(machine, Date.now()) : 0;
+    const status = computeRunningHourPmStatus(pm, effectiveHr);
     const interval = Number(pm.intervalHours) > 0 ? Number(pm.intervalHours) : 500;
-    const nextDue =
-      pm.nextDueRunningHr !== undefined && pm.nextDueRunningHr !== null
-        ? Number(pm.nextDueRunningHr)
-        : (machine?.operatingHours || 0) + interval;
+    const machinePms = data.preventiveSchedules.filter((p) => p.machineId === pm.machineId);
+    const fallbackIdx = Math.max(1, machinePms.findIndex((p) => p.id === pm.id) + 1);
+    const counterNum = pm.counterNumber || fallbackIdx;
     setEditingPmId(pm.id);
     setPmError(null);
+    setPmRemainingManuallyEdited(true);
     setPmForm({
-      scheduleCode: pm.scheduleCode,
+      counterNumber: counterNum,
+      scheduleCode: pm.scheduleCode || `Counter ${counterNum}`,
       machineId: pm.machineId,
       title: pm.title,
       intervalHours: interval,
-      nextDueRunningHr: nextDue,
+      remainingHours: String(Math.round(status.remainingHours * 10) / 10),
       assignedEngineer: pm.assignedEngineer || '',
       nextDueDate: pm.nextDueDate || new Date().toISOString().slice(0, 10),
       estimatedHours: pm.estimatedHours || 4,
@@ -540,22 +624,33 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   const handleSaveSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     setPmError(null);
-    if (!pmForm.scheduleCode.trim() || !pmForm.title.trim()) {
-      setPmError('Schedule Code and Maintenance Task Title are required.');
+    if (!pmForm.title.trim()) {
+      setPmError('Counter Name is required (e.g. Lube Oil Filter Change, Bearing Inspection).');
       return;
     }
     if (Number(pmForm.intervalHours) <= 0) {
-      setPmError('Interval Running Hours must be greater than 0.');
+      setPmError('Interval Hours must be greater than 0.');
       return;
     }
     setSubmitting(true);
     try {
+      const intervalHrs = Math.max(1, Number(pmForm.intervalHours) || 500);
+      const parsedRemaining =
+        pmForm.remainingHours.trim() === '' || !Number.isFinite(Number(pmForm.remainingHours))
+          ? intervalHrs
+          : Number(pmForm.remainingHours);
       const payload = {
-        ...pmForm,
-        intervalHours: Number(pmForm.intervalHours),
-        nextDueRunningHr: Number(pmForm.nextDueRunningHr),
+        counterNumber: pmForm.counterNumber,
+        scheduleCode: pmForm.scheduleCode.trim() || `Counter ${pmForm.counterNumber}`,
+        machineId: pmForm.machineId,
+        title: pmForm.title.trim(),
+        intervalHours: intervalHrs,
+        remainingHours: parsedRemaining,
+        assignedEngineer: pmForm.assignedEngineer,
+        nextDueDate: pmForm.nextDueDate,
         estimatedHours: Number(pmForm.estimatedHours) || 2,
-        frequency: `Every ${pmForm.intervalHours} hr`,
+        notes: pmForm.notes,
+        frequency: `Every ${intervalHrs} hr`,
       };
       if (editingPmId) {
         await onUpdatePreventiveSchedule(editingPmId, payload);
@@ -564,7 +659,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       }
       setPmModalOpen(false);
     } catch (err: any) {
-      setPmError(err?.message || 'Failed to save schedule.');
+      setPmError(err?.message || 'Failed to save maintenance counter.');
     } finally {
       setSubmitting(false);
     }
@@ -572,10 +667,11 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
 
   const openCompletePmModal = (pm: PreventiveSchedule) => {
     const machine = data.machines.find((m) => m.id === pm.machineId);
+    const liveHr = machine ? getEffectiveMachineRunningHours(machine, Date.now()) : 0;
     setCompletingPm(pm);
     setUsedPartsList([]);
     setCompleteForm({
-      runningHrAtCompletion: machine?.operatingHours || 0,
+      runningHrAtCompletion: Math.round(liveHr * 10) / 10,
       eventDate: new Date().toISOString().slice(0, 10),
       technician: pm.assignedEngineer || '',
       notes: '',
@@ -637,6 +733,16 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
     }
   };
 
+  const handleToggleMachineRunStop = async (machine: Machine, nextStatus: string) => {
+    if (!onToggleMachineStatus || togglingStatusId === machine.id) return;
+    setTogglingStatusId(machine.id);
+    try {
+      await onToggleMachineStatus(machine.id, nextStatus);
+    } finally {
+      setTogglingStatusId(null);
+    }
+  };
+
   const handleSaveRunningHours = async () => {
     if (!activeMachine) return;
     const parsed = Math.max(0, Number(runningHrInput) || 0);
@@ -662,21 +768,28 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
     );
   }, [data.sections, q]);
 
+  const sectionAllMachines = useMemo(() => {
+    return viewMode === 'folders' && selectedSectionId
+      ? data.machines.filter((m) => m.sectionId === selectedSectionId)
+      : data.machines;
+  }, [data.machines, selectedSectionId, viewMode]);
+
   const sectionMachines = useMemo(() => {
-    const base =
-      viewMode === 'folders' && selectedSectionId
-        ? data.machines.filter((m) => m.sectionId === selectedSectionId)
-        : data.machines;
-    if (!q) return base;
-    return base.filter(
+    const byType =
+      assetTypeFilter === 'all'
+        ? sectionAllMachines
+        : sectionAllMachines.filter((m) => sanitizeAssetType(m.assetType) === assetTypeFilter);
+    if (!q) return byType;
+    return byType.filter(
       (m) =>
         m.name.toLowerCase().includes(q) ||
         m.code.toLowerCase().includes(q) ||
+        sanitizeAssetType(m.assetType).toLowerCase().includes(q) ||
         m.manufacturer.toLowerCase().includes(q) ||
         m.modelNumber.toLowerCase().includes(q) ||
         m.serialNumber.toLowerCase().includes(q)
     );
-  }, [data.machines, selectedSectionId, viewMode, q]);
+  }, [sectionAllMachines, assetTypeFilter, q]);
 
   const machineComponents = useMemo(() => {
     const base =
@@ -764,7 +877,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
         catalogTab === 'sections'
           ? 'All Sections'
           : catalogTab === 'machines'
-          ? 'All Machines'
+          ? 'Machines & Engines'
           : catalogTab === 'components'
           ? 'All Components'
           : 'All Spare Parts',
@@ -805,17 +918,17 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
   const primaryAddLabel = (() => {
     if (viewMode === 'catalog') {
       if (catalogTab === 'sections') return 'Add Section';
-      if (catalogTab === 'machines') return 'Add Machine';
+      if (catalogTab === 'machines') return 'Add Machine / Engine';
       if (catalogTab === 'components') return 'Add Component';
       return 'Add Spare Part';
     }
     if (selectedComponentId) return 'Add Spare Part';
     if (selectedMachineId) {
-      if (machineFolderTab === 'pm') return 'Add Schedule';
+      if (machineFolderTab === 'pm') return 'Add Counter';
       if (machineFolderTab === 'spares') return 'Add Spare Part';
       return 'Add Component';
     }
-    if (selectedSectionId) return 'Add Machine';
+    if (selectedSectionId) return 'Add Machine / Engine';
     return 'Add Section';
   })();
 
@@ -856,7 +969,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
     if (formStep === 0) return 'Next Step →';
     if (submitting) return editingId ? 'Updating...' : 'Saving...';
     if (editingId) return 'Update';
-    if (modalType === 'machine') return 'Add Machine';
+    if (modalType === 'machine') return `Add ${mchForm.assetType}`;
     if (modalType === 'component') return 'Add Component';
     if (modalType === 'spare_part') return 'Add Spare Part';
     return 'Save';
@@ -911,12 +1024,18 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
           activeComponent
             ? `Component ${activeComponent.code} · Spare Parts & Specifications`
             : activeMachine
-            ? `Machine ${activeMachine.code} · ${activeMachine.manufacturer} · Model ${activeMachine.modelNumber}`
+            ? `${sanitizeAssetType(activeMachine.assetType)} ${activeMachine.code} · ${activeMachine.manufacturer} · Model ${activeMachine.modelNumber}`
             : activeSection
             ? `Section ${activeSection.code} · ${activeSection.floorZone || 'Plant Floor'} · Supervisor: ${activeSection.supervisor || 'Unassigned'}`
-            : 'Navigate step-by-step: Sections > Machine > Component > Spare Parts & Maintenance.'
+            : 'Navigate step-by-step: Sections > Machine / Engine > Component > Spare Parts & Maintenance.'
         }
-        icon={<Cpu className="w-5 h-5" />}
+        icon={
+          activeMachine && sanitizeAssetType(activeMachine.assetType) === 'Engine' ? (
+            <Gauge className="w-5 h-5" />
+          ) : (
+            <Cpu className="w-5 h-5" />
+          )
+        }
         actions={
           <>
             <div className="relative w-full sm:w-56">
@@ -1082,25 +1201,79 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                 </div>
               )}
 
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Filter by asset type"
+                  className="inline-flex items-center p-1 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-secondary)]"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: sectionAllMachines.length },
+                      {
+                        id: 'Machine',
+                        label: 'Machines',
+                        count: sectionAllMachines.filter(
+                          (m) => sanitizeAssetType(m.assetType) === 'Machine'
+                        ).length,
+                      },
+                      {
+                        id: 'Engine',
+                        label: 'Engines',
+                        count: sectionAllMachines.filter(
+                          (m) => sanitizeAssetType(m.assetType) === 'Engine'
+                        ).length,
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const active = assetTypeFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setAssetTypeFilter(tab.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-[4px] text-xs font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span className="font-mono-tech tabular-nums text-[11px] opacity-80">
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {sectionMachines.length === 0 ? (
                 <div className="cmms-card">
                   <EmptyState
                     icon={<Cpu className="w-6 h-6" />}
-                    title="No Machines in This Section"
-                    description="Add a machine to this section folder to track running hours, components, scheduled maintenance, and spare parts."
-                    actionLabel="Add Machine"
+                    title={
+                      assetTypeFilter === 'Engine'
+                        ? 'No Engines in This Section'
+                        : 'No Machines or Engines in This Section'
+                    }
+                    description="Register a Machine or Engine to this section folder to track running hours, components, maintenance counters, and spare parts."
+                    actionLabel="Add Machine / Engine"
                     onAction={() => openCreateModal('machine')}
                   />
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   {sectionMachines.map((m) => {
+                    const assetType = sanitizeAssetType(m.assetType);
                     const compCount = data.components.filter((c) => c.machineId === m.id).length;
                     const machinePms = data.preventiveSchedules.filter(
                       (p) => p.machineId === m.id
                     );
+                    const liveHr = getEffectiveMachineRunningHours(m, nowMs);
                     const alertPmCount = machinePms.filter((p) => {
-                      const st = computeRunningHourPmStatus(p, m.operatingHours);
+                      const st = computeRunningHourPmStatus(p, liveHr);
                       return st.state === 'due_soon' || st.state === 'overdue';
                     }).length;
 
@@ -1109,14 +1282,17 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                         key={m.id}
                         code={m.code}
                         title={m.name}
-                        subtitle={`${m.manufacturer || 'OEM'} · ${m.modelNumber || 'Model N/A'} · S/N ${m.serialNumber || '—'}`}
+                        subtitle={`${assetType} · ${m.manufacturer || 'OEM'} · ${m.modelNumber || 'Model N/A'} · S/N ${m.serialNumber || '—'}`}
                         metaItems={[
-                          `${(m.operatingHours || 0).toLocaleString()} hr Run`,
+                          `${formatRunningHours(liveHr, 1)} hr Run`,
                           `${compCount} Components`,
-                          alertPmCount > 0 ? `${alertPmCount} PM Alert` : `${machinePms.length} PM`,
+                          alertPmCount > 0 ? `${alertPmCount} Counter Alert` : `${machinePms.length} Counters`,
                         ]}
                         badge={
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <StatusBadge tone={assetType === 'Engine' ? 'warning' : 'neutral'}>
+                              {assetType}
+                            </StatusBadge>
                             {alertPmCount > 0 && (
                               <StatusBadge tone="critical">PM Due</StatusBadge>
                             )}
@@ -1144,7 +1320,13 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                             }),
                           m.name
                         )}
-                        icon={<Cpu className="w-5 h-5" />}
+                        icon={
+                          assetType === 'Engine' ? (
+                            <Gauge className="w-5 h-5" />
+                          ) : (
+                            <Cpu className="w-5 h-5" />
+                          )
+                        }
                         onClick={() => {
                           setSelectedMachineId(m.id);
                           setSelectedComponentId(null);
@@ -1159,17 +1341,34 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
             </div>
           )}
 
-          {/* LEVEL 3: MACHINE DETAIL HUB + COMPONENTS + SCHEDULED MAINTENANCE */}
-          {selectedMachineId && !selectedComponentId && activeMachine && (
+          {/* LEVEL 3: MACHINE DETAIL HUB + COMPONENTS + MAINTENANCE COUNTERS */}
+          {selectedMachineId && !selectedComponentId && activeMachine && (() => {
+            const effectiveActiveHr = getEffectiveMachineRunningHours(activeMachine, nowMs);
+            const activeSessionElapsed =
+              activeMachine.status === 'Running'
+                ? formatElapsedSession(activeMachine.lastStartedAt, nowMs)
+                : null;
+            const isToggling = togglingStatusId === activeMachine.id;
+
+            return (
             <div className="space-y-4">
-              {/* Machine Profile & Running Hour Meter Card */}
+              {/* Machine Profile, Live Status Toggle & Running Hour Meter Card */}
               <div className="cmms-card p-5 space-y-4">
-                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                  <div className="space-y-1.5">
+                <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+                  <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
                         {activeMachine.code}
                       </span>
+                      <StatusBadge
+                        tone={
+                          sanitizeAssetType(activeMachine.assetType) === 'Engine'
+                            ? 'warning'
+                            : 'neutral'
+                        }
+                      >
+                        {sanitizeAssetType(activeMachine.assetType)}
+                      </StatusBadge>
                       <StatusBadge
                         tone={
                           activeMachine.status === 'Running'
@@ -1227,37 +1426,102 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                         </strong>
                       </span>
                     </div>
+
+                    {/* Operating Status Toggle & Mode Selector */}
+                    {onToggleMachineStatus && (
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)]">
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            onClick={() => handleToggleMachineRunStop(activeMachine, 'Running')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer min-h-[32px] ${
+                              activeMachine.status === 'Running'
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>Running</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            onClick={() => handleToggleMachineRunStop(activeMachine, 'Stopped')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer min-h-[32px] ${
+                              activeMachine.status !== 'Running'
+                                ? 'bg-amber-600 text-white shadow-xs'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <Pause className="w-3 h-3" />
+                            <span>Stopped</span>
+                          </button>
+                        </div>
+
+                        <select
+                          aria-label="Machine operating status"
+                          disabled={isToggling}
+                          value={activeMachine.status}
+                          onChange={(e) => handleToggleMachineRunStop(activeMachine, e.target.value)}
+                          className="cmms-input px-2.5 py-1 text-xs font-semibold min-h-[34px] cursor-pointer"
+                        >
+                          <option value="Running">Running (Auto-Counting)</option>
+                          <option value="Stopped">Stopped</option>
+                          <option value="Standby">Standby</option>
+                          <option value="Maintenance">Maintenance</option>
+                          <option value="Breakdown">Breakdown</option>
+                        </select>
+
+                        {activeMachine.status === 'Running' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-mono-tech text-[11px] font-semibold">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                            <span>Auto-Counting Live{activeSessionElapsed ? ` (${activeSessionElapsed})` : ''}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-secondary)] font-mono-tech text-[11px]">
+                            <Clock className="w-3 h-3" />
+                            <span>Hour Meter Paused</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Hour-Meter Reading & Quick Update */}
-                  <div className="p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)] flex flex-col sm:flex-row sm:items-center gap-3">
-                    <div>
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                        <Gauge className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                        <span>Total Running Hr</span>
+                  {/* Cumulative Lifetime Hour-Meter Reading & Baseline Edit */}
+                  <div className="p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)] space-y-2 shrink-0">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                          <Gauge className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                          <span>Total Running Hr</span>
+                        </div>
+                        <div className="font-mono-tech text-xl font-bold tabular-nums text-[var(--text-heading)] mt-0.5">
+                          {formatRunningHours(effectiveActiveHr, 1)} hr
+                        </div>
                       </div>
-                      <div className="font-mono-tech text-xl font-bold tabular-nums text-[var(--text-heading)] mt-0.5">
-                        {(activeMachine.operatingHours || 0).toLocaleString()} hr
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.1"
+                          value={runningHrInput}
+                          onChange={(e) => setRunningHrInput(e.target.value)}
+                          aria-label="Adjust Total Running Hr"
+                          className="w-28 cmms-input px-2.5 py-1.5 text-xs font-mono-tech tabular-nums min-h-[36px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingRunningHr}
+                          onClick={handleSaveRunningHours}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white text-xs font-semibold min-h-[36px] whitespace-nowrap cursor-pointer"
+                        >
+                          {savingRunningHr ? 'Updating...' : 'Update Hr'}
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={0}
-                        step="1"
-                        value={runningHrInput}
-                        onChange={(e) => setRunningHrInput(e.target.value)}
-                        aria-label="Update Total Running Hr"
-                        className="w-28 cmms-input px-2.5 py-1.5 text-xs font-mono-tech tabular-nums min-h-[36px]"
-                      />
-                      <button
-                        type="button"
-                        disabled={savingRunningHr}
-                        onClick={handleSaveRunningHours}
-                        className="px-3 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white text-xs font-semibold min-h-[36px] whitespace-nowrap cursor-pointer"
-                      >
-                        {savingRunningHr ? 'Updating...' : 'Update Running Hr'}
-                      </button>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Cumulative lifetime hours &middot; never reset when maintenance counters complete.
                     </div>
                   </div>
                 </div>
@@ -1273,7 +1537,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                     },
                     {
                       id: 'pm',
-                      label: 'Scheduled Maintenance',
+                      label: 'Maintenance Counters',
                       count: data.preventiveSchedules.filter(
                         (p) => p.machineId === activeMachine.id
                       ).length,
@@ -1362,7 +1626,11 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                             code={cmp.code}
                             title={cmp.name}
                             subtitle={cmp.specification}
-                            metaItems={[cmp.category, `${partCount} Spare Parts`]}
+                            metaItems={[
+                              cmp.category,
+                              ...(cmp.nameplatePartNumber ? [`NP: ${cmp.nameplatePartNumber}`] : []),
+                              `${partCount} Spare Parts`,
+                            ]}
                             badge={
                               <StatusBadge
                                 tone={
@@ -1398,20 +1666,20 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                 </div>
               )}
 
-              {/* Scheduled Maintenance (Running-Hour Countdown & Alerts) */}
+              {/* Maintenance Counters (Real-Time Countdown, Warnings, Overdue & Individual Reset) */}
               {machineFolderTab === 'pm' && (
                 <div className="cmms-card overflow-hidden">
                   <div className="px-5 py-3.5 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h4 className="text-sm font-bold text-[var(--text-heading)]">
-                        Running-Hour Scheduled Maintenance
+                        Preventive Maintenance Counters
                       </h4>
                       <p className="text-xs text-[var(--text-secondary)]">
-                        Current Hour Meter:{' '}
+                        Total Running Hr:{' '}
                         <span className="font-mono-tech font-bold text-[var(--text-primary)]">
-                          {(activeMachine.operatingHours || 0).toLocaleString()} hr
+                          {formatRunningHours(effectiveActiveHr, 1)} hr
                         </span>{' '}
-                        &middot; Red alerts trigger at &le; 50 hr left down to negative overdue hours.
+                        &middot; Red alerts trigger at &le; 50.0 hr left and continue into negative overdue hours until completed.
                       </p>
                     </div>
                     <button
@@ -1420,7 +1688,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[38px] cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add Schedule</span>
+                      <span>Add Counter</span>
                     </button>
                   </div>
 
@@ -1432,44 +1700,38 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                       return (
                         <EmptyState
                           icon={<CalendarClock className="w-6 h-6" />}
-                          title="No Scheduled Maintenance Tasks"
-                          description="Add running-hour maintenance intervals (e.g., 500 hr, 2000 hr, 8000 hr) to track remaining hours automatically."
-                          actionLabel="Add Schedule"
+                          title="No Maintenance Counters Configured"
+                          description="Add custom Maintenance Counters with any name, RH interval, and mid-cycle Due Time to track live countdowns and negative overdue hours."
+                          actionLabel="Add Counter"
                           onAction={() => openAddScheduleModal(activeMachine)}
                         />
                       );
                     }
                     return (
                       <div className="divide-y divide-[var(--border-color)]">
-                        {pms.map((pm) => {
-                          const status = computeRunningHourPmStatus(
-                            pm,
-                            activeMachine.operatingHours
-                          );
+                        {pms.map((pm, idx) => {
+                          const status = computeRunningHourPmStatus(pm, effectiveActiveHr);
                           const isAlert =
                             status.state === 'due_soon' || status.state === 'overdue';
+                          const counterBadgeText = pm.counterNumber
+                            ? `Counter ${pm.counterNumber}`
+                            : pm.scheduleCode || `Counter ${idx + 1}`;
                           return (
                             <div
                               key={pm.id}
-                              className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
-                                isAlert ? 'bg-red-500/5' : ''
+                              className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 transition-colors ${
+                                isAlert ? 'bg-red-500/10 border-l-4 border-l-red-500' : ''
                               }`}
                             >
                               <div className="space-y-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                                    {pm.scheduleCode}
+                                  <span className="font-mono-tech text-xs font-bold px-2 py-0.5 rounded bg-[var(--accent-color)]/15 text-[var(--accent-text)]">
+                                    {counterBadgeText}
                                   </span>
                                   <span className="font-mono-tech text-[11px] px-2 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
-                                    Every {status.intervalHours.toLocaleString()} hr
+                                    Interval: {status.intervalHours.toLocaleString()} hr
                                   </span>
-                                  <StatusBadge
-                                    tone={
-                                      status.state === 'overdue' || status.state === 'due_soon'
-                                        ? 'critical'
-                                        : 'success'
-                                    }
-                                  >
+                                  <StatusBadge tone={isAlert ? 'critical' : 'success'}>
                                     {status.label}
                                   </StatusBadge>
                                 </div>
@@ -1478,11 +1740,11 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                                 </div>
                                 <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-tech">
                                   <span>
-                                    Next Due: {status.nextDueRunningHr.toLocaleString()} hr
+                                    Target @ {formatRunningHours(status.nextDueRunningHr, 1)} hr
                                   </span>
                                   {pm.lastCompletedRunningHr !== undefined && (
                                     <span>
-                                      Last Done: {pm.lastCompletedRunningHr.toLocaleString()} hr
+                                      Last Done @ {formatRunningHours(pm.lastCompletedRunningHr, 1)} hr
                                     </span>
                                   )}
                                   {pm.assignedEngineer && <span>Eng: {pm.assignedEngineer}</span>}
@@ -1496,7 +1758,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold min-h-[36px] cursor-pointer"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Complete Maintenance</span>
+                                  <span>Complete &amp; Reset</span>
                                 </button>
                                 {renderEditDeleteButtons(
                                   () => openEditScheduleModal(pm),
@@ -1505,7 +1767,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                                       type: 'schedule',
                                       id: pm.id,
                                       name: pm.title,
-                                      code: pm.scheduleCode,
+                                      code: counterBadgeText,
                                     }),
                                   pm.title
                                 )}
@@ -1545,6 +1807,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                                 <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
                                   {sp.partNumber}
                                 </span>
+                                {renderPartLifecycleBadge(sp.lifecycleStatus, sp.replacementPartNumber)}
                                 <StatusBadge tone={isLow ? 'critical' : 'success'}>
                                   Stock: {qty} {sp.unit}
                                 </StatusBadge>
@@ -1717,12 +1980,21 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                           >
                             <div className="space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2 font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                                <span>{h.eventDate}</span>
+                                <span>
+                                  {h.completedAt
+                                    ? new Date(h.completedAt).toLocaleString()
+                                    : h.eventDate}
+                                </span>
                                 <span>&middot;</span>
                                 <span>{h.eventType}</span>
+                                {h.counterName && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500">
+                                    {h.counterName}
+                                  </span>
+                                )}
                                 {h.runningHrAtCompletion !== undefined && (
                                   <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-primary)]">
-                                    @ {h.runningHrAtCompletion.toLocaleString()} hr
+                                    @ {formatRunningHours(h.runningHrAtCompletion, 1)} hr
                                   </span>
                                 )}
                               </div>
@@ -1795,7 +2067,8 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* LEVEL 4: COMPONENT DETAIL & SPARE PARTS */}
           {selectedComponentId && activeComponent && (
@@ -1832,8 +2105,9 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                     {activeComponent.name}
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                    {activeComponent.category} &middot; Spec: {activeComponent.specification}{' '}
-                    &middot; Installed {activeComponent.installedDate}
+                    {activeComponent.category} &middot; Spec: {activeComponent.specification}
+                    {activeComponent.nameplatePartNumber ? ` · NP: ${activeComponent.nameplatePartNumber}` : ''}
+                    {' '}&middot; Installed {activeComponent.installedDate}
                   </p>
                 </div>
                 <button
@@ -1883,7 +2157,8 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                               className="hover:bg-[var(--bg-secondary)]/60 transition-colors"
                             >
                               <td className="py-3 px-4 font-mono-tech font-bold text-[var(--accent-text)]">
-                                {sp.partNumber}
+                                <div>{sp.partNumber}</div>
+                                {renderPartLifecycleBadge(sp.lifecycleStatus, sp.replacementPartNumber)}
                               </td>
                               <td className="py-3 px-4">
                                 <div className="font-semibold text-[var(--text-primary)]">
@@ -1938,7 +2213,12 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
             {[
               { id: 'sections', label: 'Sections', count: data.sections.length, icon: Layers },
-              { id: 'machines', label: 'Machines', count: data.machines.length, icon: Cpu },
+              {
+                id: 'machines',
+                label: 'Machines & Engines',
+                count: data.machines.length,
+                icon: Cpu,
+              },
               {
                 id: 'components',
                 label: 'Components',
@@ -2027,72 +2307,131 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                 </div>
               ))}
 
-            {catalogTab === 'machines' &&
-              (sectionMachines.length === 0 ? (
-                <EmptyState
-                  title="No Machines Found"
-                  description="Register a machine asset or adjust your search query."
-                  actionLabel="Add Machine"
-                  onAction={() => openCreateModal('machine')}
-                />
-              ) : (
-                <div className="divide-y divide-[var(--border-color)]">
-                  {sectionMachines.map((m) => (
-                    <div
-                      key={m.id}
-                      onClick={() => {
-                        setSelectedSectionId(m.sectionId);
-                        setSelectedMachineId(m.id);
-                        setSelectedComponentId(null);
-                        setViewMode('folders');
-                      }}
-                      className="p-4 hover:bg-[var(--bg-secondary)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <div>
-                        <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                          {m.code}
-                        </span>
-                        <div className="text-sm font-semibold text-[var(--text-primary)]">
-                          {m.name}
-                        </div>
-                        <div className="text-xs text-[var(--text-secondary)]">
-                          {m.manufacturer} &middot; {m.modelNumber} ({m.serialNumber}) &middot;{' '}
-                          <span className="font-mono-tech">
-                            {(m.operatingHours || 0).toLocaleString()} hr
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <StatusBadge tone={m.criticality === 'Critical' ? 'critical' : 'info'}>
-                          {m.criticality}
-                        </StatusBadge>
-                        <StatusBadge
-                          tone={
-                            m.status === 'Running'
-                              ? 'success'
-                              : m.status === 'Breakdown'
-                              ? 'critical'
-                              : 'warning'
-                          }
+            {catalogTab === 'machines' && (
+              <div>
+                <div className="px-4 py-3 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-secondary)]/40">
+                  <div
+                    role="group"
+                    aria-label="Filter catalog by Machine or Engine"
+                    className="inline-flex items-center p-1 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-secondary)]"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'All', count: data.machines.length },
+                        {
+                          id: 'Machine',
+                          label: 'Machines',
+                          count: data.machines.filter(
+                            (m) => sanitizeAssetType(m.assetType) === 'Machine'
+                          ).length,
+                        },
+                        {
+                          id: 'Engine',
+                          label: 'Engines',
+                          count: data.machines.filter(
+                            (m) => sanitizeAssetType(m.assetType) === 'Engine'
+                          ).length,
+                        },
+                      ] as const
+                    ).map((tab) => {
+                      const active = assetTypeFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setAssetTypeFilter(tab.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-[4px] text-xs font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                          }`}
                         >
-                          {m.status}
-                        </StatusBadge>
-                        {renderEditDeleteButtons(
-                          () => openEditMachine(m),
-                          () =>
-                            setDeleteTarget({
-                              type: 'machine',
-                              id: m.id,
-                              name: m.name,
-                              code: m.code,
-                            }),
-                          m.name
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                          <span>{tab.label}</span>
+                          <span className="font-mono-tech tabular-nums text-[11px] opacity-80">
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              ))}
+
+                {sectionMachines.length === 0 ? (
+                  <EmptyState
+                    title="No Machines or Engines Found"
+                    description="Register a Machine or Engine asset or adjust your search filter."
+                    actionLabel="Add Machine / Engine"
+                    onAction={() => openCreateModal('machine')}
+                  />
+                ) : (
+                  <div className="divide-y divide-[var(--border-color)]">
+                    {sectionMachines.map((m) => {
+                      const assetType = sanitizeAssetType(m.assetType);
+                      return (
+                        <div
+                          key={m.id}
+                          onClick={() => {
+                            setSelectedSectionId(m.sectionId);
+                            setSelectedMachineId(m.id);
+                            setSelectedComponentId(null);
+                            setViewMode('folders');
+                          }}
+                          className="p-4 hover:bg-[var(--bg-secondary)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
+                                {m.code}
+                              </span>
+                              <StatusBadge tone={assetType === 'Engine' ? 'warning' : 'neutral'}>
+                                {assetType}
+                              </StatusBadge>
+                            </div>
+                            <div className="text-sm font-semibold text-[var(--text-primary)] mt-0.5">
+                              {m.name}
+                            </div>
+                            <div className="text-xs text-[var(--text-secondary)]">
+                              {m.manufacturer} &middot; {m.modelNumber} ({m.serialNumber}) &middot;{' '}
+                              <span className="font-mono-tech">
+                                {formatRunningHours(getEffectiveMachineRunningHours(m, nowMs), 1)} hr
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <StatusBadge tone={m.criticality === 'Critical' ? 'critical' : 'info'}>
+                              {m.criticality}
+                            </StatusBadge>
+                            <StatusBadge
+                              tone={
+                                m.status === 'Running'
+                                  ? 'success'
+                                  : m.status === 'Breakdown'
+                                  ? 'critical'
+                                  : 'warning'
+                              }
+                            >
+                              {m.status}
+                            </StatusBadge>
+                            {renderEditDeleteButtons(
+                              () => openEditMachine(m),
+                              () =>
+                                setDeleteTarget({
+                                  type: 'machine',
+                                  id: m.id,
+                                  name: m.name,
+                                  code: m.code,
+                                }),
+                              m.name
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {catalogTab === 'components' &&
               (machineComponents.length === 0 ? (
@@ -2117,9 +2456,16 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                       className="p-4 hover:bg-[var(--bg-secondary)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer"
                     >
                       <div>
-                        <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                          {c.code}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
+                            {c.code}
+                          </span>
+                          {c.nameplatePartNumber && (
+                            <span className="font-mono-tech text-[11px] bg-[var(--bg-secondary)] px-1.5 py-0.5 rounded text-[var(--text-secondary)]">
+                              NP: {c.nameplatePartNumber}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-sm font-semibold text-[var(--text-primary)]">
                           {c.name}
                         </div>
@@ -2173,10 +2519,11 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                         className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                       >
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
                               {sp.partNumber}
                             </span>
+                            {renderPartLifecycleBadge(sp.lifecycleStatus, sp.replacementPartNumber)}
                             <StatusBadge tone={isLow ? 'critical' : 'success'}>
                               Stock: {qty} {sp.unit}
                             </StatusBadge>
@@ -2229,14 +2576,14 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
             ? modalType === 'section'
               ? 'Edit Plant Section'
               : modalType === 'machine'
-              ? 'Edit Machine'
+              ? `Edit ${mchForm.assetType}`
               : modalType === 'component'
               ? 'Edit Component'
               : 'Edit Spare Part'
             : modalType === 'section'
             ? 'New Plant Section'
             : modalType === 'machine'
-            ? 'Add Machine'
+            ? 'Add Machine / Engine'
             : modalType === 'component'
             ? 'Add Component'
             : 'Add Spare Part'
@@ -2387,17 +2734,58 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
 
           {modalType === 'machine' && formStep === 0 && (
             <>
+              <div>
+                <span className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Asset Type *
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Select asset type Machine or Engine"
+                  className="grid grid-cols-2 gap-2.5"
+                >
+                  {ASSET_TYPES.map((typeOpt) => {
+                    const selected = mchForm.assetType === typeOpt;
+                    const Icon = typeOpt === 'Engine' ? Gauge : Cpu;
+                    return (
+                      <button
+                        key={typeOpt}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => {
+                          const nextCode =
+                            !editingId && /^(MCH|ENG)-/.test(mchForm.code)
+                              ? mchForm.code.replace(
+                                  /^(MCH|ENG)-/,
+                                  typeOpt === 'Engine' ? 'ENG-' : 'MCH-'
+                                )
+                              : mchForm.code;
+                          setMchForm({ ...mchForm, assetType: typeOpt, code: nextCode });
+                        }}
+                        className={`flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[6px] border font-semibold text-xs cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524] ${
+                          selected
+                            ? 'border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span>{typeOpt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Machine Code *
+                    {mchForm.assetType} Code *
                   </label>
                   <input
                     required
                     value={mchForm.code}
                     onChange={(e) => setMchForm({ ...mchForm, code: e.target.value })}
-                    placeholder="e.g. MCH-CNC-101"
-                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                    placeholder={mchForm.assetType === 'Engine' ? 'e.g. ENG-GEN-101' : 'e.g. MCH-CNC-101'}
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[44px]"
                   />
                 </div>
                 <div>
@@ -2409,7 +2797,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                     onChange={(e) =>
                       setMchForm({ ...mchForm, sectionId: Number(e.target.value) })
                     }
-                    className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
+                    className="w-full cmms-input px-3.5 py-2.5 min-h-[44px]"
                   >
                     {data.sections.length === 0 && <option value={1}>Default Section</option>}
                     {data.sections.map((s) => (
@@ -2422,20 +2810,24 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Machine Name *
+                  {mchForm.assetType} Name *
                 </label>
                 <input
                   required
                   value={mchForm.name}
                   onChange={(e) => setMchForm({ ...mchForm, name: e.target.value })}
-                  placeholder="e.g. Okuma MULTUS U4000 CNC Turn-Mill"
-                  className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
+                  placeholder={
+                    mchForm.assetType === 'Engine'
+                      ? 'e.g. Caterpillar 3516B Diesel Generator Engine'
+                      : 'e.g. Okuma MULTUS U4000 CNC Turn-Mill'
+                  }
+                  className="w-full cmms-input px-3.5 py-2.5 min-h-[44px]"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Status
+                    Operating Status
                   </label>
                   <select
                     value={mchForm.status}
@@ -2443,6 +2835,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                     className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
                   >
                     <option value="Running">Running</option>
+                    <option value="Stopped">Stopped</option>
                     <option value="Standby">Standby</option>
                     <option value="Maintenance">Maintenance</option>
                     <option value="Breakdown">Breakdown</option>
@@ -2450,11 +2843,13 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Total Running Hr
+                    Total Running Hr (Cumulative)
                   </label>
                   <input
                     type="number"
                     min={0}
+                    step="0.1"
+                    placeholder="e.g. 1250"
                     value={mchForm.operatingHours}
                     onChange={(e) =>
                       setMchForm({ ...mchForm, operatingHours: Number(e.target.value) })
@@ -2539,7 +2934,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Component Code *
+                    Item Code *
                   </label>
                   <input
                     required
@@ -2618,15 +3013,23 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Technical Specification *
+                  Technical Specification &amp; Nameplate Part Number
                 </label>
-                <input
-                  required
-                  value={cmpForm.specification}
-                  onChange={(e) => setCmpForm({ ...cmpForm, specification: e.target.value })}
-                  placeholder="e.g. 22 kW / 12,000 RPM Servo Motor"
-                  className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
-                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    required
+                    value={cmpForm.specification}
+                    onChange={(e) => setCmpForm({ ...cmpForm, specification: e.target.value })}
+                    placeholder="e.g. 22 kW Servo Motor"
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                  />
+                  <input
+                    value={cmpForm.nameplatePartNumber}
+                    onChange={(e) => setCmpForm({ ...cmpForm, nameplatePartNumber: e.target.value })}
+                    placeholder="Nameplate Part No."
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                  />
+                </div>
               </div>
             </>
           )}
@@ -2636,12 +3039,13 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Part Number *
+                    Part / Nameplate Number *
                   </label>
                   <input
                     required
                     value={spForm.partNumber}
                     onChange={(e) => setSpForm({ ...spForm, partNumber: e.target.value })}
+                    placeholder="e.g. SP-OEM-7210 / Nameplate Ref"
                     className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
                   />
                 </div>
@@ -2662,28 +3066,52 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Part Name *
-                </label>
-                <input
-                  required
-                  value={spForm.name}
-                  onChange={(e) => setSpForm({ ...spForm, name: e.target.value })}
-                  placeholder="e.g. SKF Angular Contact Ball Bearing"
-                  className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                    Part Name *
+                  </label>
+                  <input
+                    required
+                    value={spForm.name}
+                    onChange={(e) => setSpForm({ ...spForm, name: e.target.value })}
+                    placeholder="e.g. SKF Angular Contact Ball Bearing"
+                    className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                    Lifecycle Status
+                  </label>
+                  <select
+                    value={spForm.lifecycleStatus}
+                    onChange={(e) => setSpForm({ ...spForm, lifecycleStatus: e.target.value as any })}
+                    className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
+                  >
+                    <option value="Active">Active (Standard)</option>
+                    <option value="Phase-out / Obsolete">Phase-out / Obsolete</option>
+                    <option value="Discontinued">Discontinued</option>
+                  </select>
+                </div>
               </div>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Specification
+                  Specification &amp; Replacement Part Number / Notes
                 </label>
-                <input
-                  value={spForm.specification}
-                  onChange={(e) => setSpForm({ ...spForm, specification: e.target.value })}
-                  placeholder="e.g. 7210 BECBP · 50x90x20 mm"
-                  className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
-                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    value={spForm.specification}
+                    onChange={(e) => setSpForm({ ...spForm, specification: e.target.value })}
+                    placeholder="Specification (e.g. 7210 BECBP)"
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                  />
+                  <input
+                    value={spForm.replacementPartNumber}
+                    onChange={(e) => setSpForm({ ...spForm, replacementPartNumber: e.target.value })}
+                    placeholder="Replacement Part No. / Alt Note"
+                    className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2821,15 +3249,22 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       </ModalShell>
 
       {/* ===================================================================
-          ADD / EDIT RUNNING-HOUR SCHEDULE MODAL
+          ADD / EDIT MAINTENANCE COUNTER MODAL
          =================================================================== */}
       <ModalShell
         isOpen={pmModalOpen}
         onClose={() => setPmModalOpen(false)}
-        title={editingPmId ? 'Edit Scheduled Maintenance' : 'Add Scheduled Maintenance'}
+        title={
+          editingPmId
+            ? `Edit ${pmForm.scheduleCode || `Counter ${pmForm.counterNumber}`}`
+            : `Add Maintenance Counter (${pmForm.scheduleCode || `Counter ${pmForm.counterNumber}`})`
+        }
         subtitle={
           activeMachine
-            ? `${activeMachine.code} — Current Hour Meter: ${(activeMachine.operatingHours || 0).toLocaleString()} hr`
+            ? `${activeMachine.code} — Total Running Hr: ${formatRunningHours(
+                getEffectiveMachineRunningHours(activeMachine, nowMs),
+                1
+              )} hr`
             : undefined
         }
         footer={
@@ -2847,7 +3282,7 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
               disabled={submitting}
               className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
             >
-              {submitting ? 'Saving...' : editingPmId ? 'Update' : 'Save Schedule'}
+              {submitting ? 'Saving...' : editingPmId ? 'Update Counter' : 'Save Counter'}
             </button>
           </>
         }
@@ -2859,12 +3294,13 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                Schedule Code *
+                Counter Label / Number *
               </label>
               <input
                 required
                 value={pmForm.scheduleCode}
                 onChange={(e) => setPmForm({ ...pmForm, scheduleCode: e.target.value })}
+                placeholder="e.g. Counter 1"
                 className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
               />
             </div>
@@ -2883,82 +3319,83 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
 
           <div>
             <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-              Maintenance Task Title *
+              Counter Name *
             </label>
             <input
               required
               value={pmForm.title}
               onChange={(e) => setPmForm({ ...pmForm, title: e.target.value })}
-              placeholder="e.g. 500 Hr Oil & Filter Change / 2000 Hr Gearbox Overhaul"
-              className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
+              placeholder="e.g. Lube Oil Filter Change, Bearing Inspection"
+              className="w-full cmms-input px-3.5 py-2.5 min-h-[44px]"
             />
           </div>
 
-          <div>
-            <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-              Interval Presets (Running Hours)
-            </label>
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {PM_INTERVAL_PRESETS.map((hrs) => (
-                <button
-                  key={hrs}
-                  type="button"
-                  onClick={() => {
-                    const currentHr = activeMachine?.operatingHours || 0;
-                    setPmForm({
-                      ...pmForm,
-                      intervalHours: hrs,
-                      nextDueRunningHr: editingPmId ? pmForm.nextDueRunningHr : currentHr + hrs,
-                    });
-                  }}
-                  className={`px-2.5 py-1 rounded-md font-mono-tech text-xs font-semibold border cursor-pointer ${
-                    Number(pmForm.intervalHours) === hrs
-                      ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
-                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-color)]'
-                  }`}
-                >
-                  {hrs.toLocaleString()} hr
-                </button>
-              ))}
-            </div>
+          <div className="space-y-2">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Interval (hr) *
+                  Counter RH (Interval Hours) *
                 </label>
                 <input
                   type="number"
                   min={1}
+                  step="0.1"
                   required
                   value={pmForm.intervalHours}
                   onChange={(e) => {
                     const hrs = Number(e.target.value) || 0;
-                    const currentHr = activeMachine?.operatingHours || 0;
                     setPmForm({
                       ...pmForm,
                       intervalHours: hrs,
-                      nextDueRunningHr: editingPmId ? pmForm.nextDueRunningHr : currentHr + hrs,
+                      remainingHours:
+                        !editingPmId && !pmRemainingManuallyEdited
+                          ? String(hrs)
+                          : pmForm.remainingHours,
                     });
                   }}
-                  className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                  placeholder="e.g. 2000"
+                  className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[44px]"
                 />
               </div>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Next Due Running Hr *
+                  Due Time (Remaining RH) *
                 </label>
                 <input
                   type="number"
-                  min={0}
+                  step="0.1"
                   required
-                  value={pmForm.nextDueRunningHr}
-                  onChange={(e) =>
-                    setPmForm({ ...pmForm, nextDueRunningHr: Number(e.target.value) })
-                  }
-                  className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+                  value={pmForm.remainingHours}
+                  onChange={(e) => {
+                    setPmRemainingManuallyEdited(true);
+                    setPmForm({ ...pmForm, remainingHours: e.target.value });
+                  }}
+                  placeholder={String(pmForm.intervalHours || 2000)}
+                  className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[44px]"
                 />
               </div>
             </div>
+            {(() => {
+              const intervalVal = Number(pmForm.intervalHours) || 0;
+              const dueVal = Number(pmForm.remainingHours);
+              const validDue = pmForm.remainingHours.trim() !== '' && Number.isFinite(dueVal);
+              const passedVal = validDue ? Math.round((intervalVal - dueVal) * 10) / 10 : 0;
+              const targetMchHr = activeMachine ? getEffectiveMachineRunningHours(activeMachine, nowMs) : 0;
+              const targetDueHr = validDue ? Math.round((targetMchHr + dueVal) * 10) / 10 : 0;
+              return (
+                <div className="p-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[11px] space-y-1">
+                  {validDue && intervalVal > 0 && (
+                    <div className="font-mono-tech font-semibold text-[var(--text-primary)] flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Already passed: {passedVal.toLocaleString()} hr</span>
+                      <span>Due at machine meter: {targetDueHr.toLocaleString()} hr</span>
+                    </div>
+                  )}
+                  <p className="text-[var(--text-muted)]">
+                    Enter any Counter RH and edit Due Time if hours already passed (e.g. 1500 hr remaining on a 2000 hr cycle). Counts down to negative when overdue.
+                  </p>
+                </div>
+              );
+            })()}
           </div>
 
           <div>
@@ -2982,10 +3419,10 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
       <ModalShell
         isOpen={completingPm !== null}
         onClose={() => setCompletingPm(null)}
-        title={`Complete Maintenance · ${completingPm?.scheduleCode || ''}`}
+        title={`Complete & Reset · ${completingPm?.scheduleCode || ''}`}
         subtitle={
           completingPm
-            ? `${completingPm.title} · Interval: Every ${completingPm.intervalHours || 500} hr`
+            ? `${completingPm.title} · Interval: Every ${(completingPm.intervalHours || 500).toLocaleString()} hr`
             : undefined
         }
         footer={
@@ -3003,21 +3440,28 @@ export const AssetsScreen: React.FC<AssetsScreenProps> = ({
               disabled={submitting}
               className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
             >
-              {submitting ? 'Saving...' : 'Complete Maintenance'}
+              {submitting ? 'Saving...' : 'Complete & Reset Counter'}
             </button>
           </>
         }
       >
         <form id="complete-pm-form" onSubmit={handleConfirmCompletePm} className="space-y-4 text-xs">
-          <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] flex items-center justify-between">
-            <span className="text-[var(--text-secondary)]">Next Target After Completion:</span>
-            <span className="font-mono-tech font-bold text-[var(--accent-text)]">
-              {(
-                (Number(completeForm.runningHrAtCompletion) || 0) +
-                (Number(completingPm?.intervalHours) || 500)
-              ).toLocaleString()}{' '}
-              hr
-            </span>
+          <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-secondary)]">Counter Resets To:</span>
+              <span className="font-mono-tech font-bold text-emerald-500">
+                {(completingPm?.intervalHours || 500).toLocaleString()}.0 hr remaining (Target{' '}
+                {formatRunningHours(
+                  (Number(completeForm.runningHrAtCompletion) || 0) +
+                    (Number(completingPm?.intervalHours) || 500),
+                  1
+                )}{' '}
+                hr)
+              </span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Machine Total Running Hr stays cumulative and is never reduced or reset.
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

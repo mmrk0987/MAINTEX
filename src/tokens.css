@@ -1,48 +1,92 @@
 /* ============================================================================
    MAINTEX Industrial CMMS — Design Tokens
-   Bilingual UI (Bengali + English) for Dark Control Rooms & Bright Plant Floors
+   Soft Graphite Dark (default) & Balanced Daylight Light
    ============================================================================ */
 
 :root {
   color-scheme: dark;
 
-  /* --------------------------------------------------------------------------
-     Color Tokens — Dark Theme (Default: Control Room)
-     -------------------------------------------------------------------------- */
-  --bg: #0A0B0D;
-  --surface: #121418;
-  --surface-elevated: #1A1D23;
-  --border: #262A31;
-  --text: #E8EAED;
-  --text-muted: #9AA1AC;
+  /* Color Tokens — Dark "Soft Graphite" (Default) */
+  --bg: #111317;
+  --surface: #181B21;
+  --surface-elevated: #20242C;
+  --border: #2B313B;
+  --border-strong: #3B4350;
+  --text: #EAECEF;
+  --text-muted: #9CA3B0;
   --accent: #F5A524;
+  --accent-hover: #E09112;
 
-  /* Status Semantics */
-  --ok: #22C55E;
-  --warning: #F59E0B;
-  --critical: #EF4444;
-  --discontinued: #6B7280;
+  /* Semantic Status Tokens */
+  --ok: #34D399;
+  --warning: #FBBF24;
+  --critical: #F87171;
+  --discontinued: #7D8594;
+  --info: #60A5FA;
 
-  /* --------------------------------------------------------------------------
-     Typography (Bilingual Bengali + English)
-     -------------------------------------------------------------------------- */
-  --font-body: "Hind Siliguri", system-ui, sans-serif;
-  --font-heading: "Barlow Semi Condensed", "Hind Siliguri", sans-serif;
-  --font-mono: "JetBrains Mono", monospace;
+  /* Category Color Coding — Dark "Soft Graphite" (deep border/ink + soft fill) */
+  --cat-section-bg: #142224;
+  --cat-section-bar: #121E20;
+  --cat-section-symbol-bg: #153133;
+  --cat-section-border: #1F7A73;
+  --cat-section-border-strong: #2DD4BF;
+  --cat-section-ink: #99F6E4;
+  --cat-section-icon: #5EEAD4;
+  --cat-section-divider: rgba(45, 212, 191, 0.3);
 
-  --text-base: 16px;
-  --text-sm: 14px;
-  --text-label: 13px;
-  --text-h1: 34px;
-  --text-h2: 26px;
+  --cat-engine-bg: #231D13;
+  --cat-engine-bar: #1E1911;
+  --cat-engine-symbol-bg: #332712;
+  --cat-engine-border: #B4690E;
+  --cat-engine-border-strong: #F5A524;
+  --cat-engine-ink: #FDE68A;
+  --cat-engine-icon: #FBBF24;
+  --cat-engine-divider: rgba(245, 165, 36, 0.32);
+
+  --cat-machine-bg: #141F28;
+  --cat-machine-bar: #121B23;
+  --cat-machine-symbol-bg: #162E40;
+  --cat-machine-border: #0F6FA3;
+  --cat-machine-border-strong: #38BDF8;
+  --cat-machine-ink: #BAE6FD;
+  --cat-machine-icon: #7DD3FC;
+  --cat-machine-divider: rgba(56, 189, 248, 0.3);
+
+  --cat-component-bg: #13221C;
+  --cat-component-bar: #111D18;
+  --cat-component-symbol-bg: #143227;
+  --cat-component-border: #117A57;
+  --cat-component-border-strong: #34D399;
+  --cat-component-ink: #A7F3D0;
+  --cat-component-icon: #6EE7B7;
+  --cat-component-divider: rgba(52, 211, 153, 0.3);
+
+  --cat-part-bg: #1D1829;
+  --cat-part-bar: #191423;
+  --cat-part-symbol-bg: #2B2142;
+  --cat-part-border: #6D42C7;
+  --cat-part-border-strong: #A78BFA;
+  --cat-part-ink: #DDD6FE;
+  --cat-part-icon: #C4B5FD;
+  --cat-part-divider: rgba(167, 139, 250, 0.3);
+
+  /* Typography */
+  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-heading: "Barlow Condensed", "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --text-base: 14.5px;
+  --text-sm: 13.5px;
+  --text-label: 12px;
+  --text-h1: 30px;
+  --text-h2: 22px;
+  --text-h3: 17px;
   --text-counter: 28px;
 
   --leading-body: 1.5;
-  --leading-heading: 1.2;
+  --leading-heading: 1.18;
 
-  /* --------------------------------------------------------------------------
-     Spacing Scale (4px base rhythm)
-     -------------------------------------------------------------------------- */
+  /* 8px Spacing Scale */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -53,9 +97,7 @@
   --space-10: 40px;
   --space-12: 48px;
 
-  /* --------------------------------------------------------------------------
-     Shape & Elevation (6px max radius, 1px borders, zero box-shadows)
-     -------------------------------------------------------------------------- */
+  /* Shape & Flat Borders (6px max radius, 1px hairline borders, zero shadows) */
   --radius-sm: 2px;
   --radius-md: 4px;
   --radius-lg: 6px;
@@ -66,70 +108,142 @@
   --shadow-none: none;
 }
 
-/* ----------------------------------------------------------------------------
-   System Light Mode Fallback (Bright Plant Floor when no explicit dark theme)
-   ---------------------------------------------------------------------------- */
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    color-scheme: light;
-
-    --bg: #F5F6F8;
-    --surface: #FFFFFF;
-    --surface-elevated: #EDEFF3;
-    --border: #E1E4EA;
-    --text: #0F1115;
-    --text-muted: #4B5563;
-    --accent: #B45309;
-
-    --ok: #15803D;
-    --warning: #B45309;
-    --critical: #B91C1C;
-    --discontinued: #6B7280;
-  }
-}
-
-/* ----------------------------------------------------------------------------
-   Explicit Theme Overrides
-   ---------------------------------------------------------------------------- */
+/* Explicit Light Theme Override — "Daylight Neutral" */
 :root[data-theme="light"],
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg: #F5F6F8;
+  --bg: #F4F5F7;
   --surface: #FFFFFF;
-  --surface-elevated: #EDEFF3;
-  --border: #E1E4EA;
-  --text: #0F1115;
-  --text-muted: #4B5563;
+  --surface-elevated: #ECEEF2;
+  --border: #DCE0E7;
+  --border-strong: #C3C9D4;
+  --text: #14171D;
+  --text-muted: #525B6B;
   --accent: #B45309;
+  --accent-hover: #92400E;
 
   --ok: #15803D;
   --warning: #B45309;
   --critical: #B91C1C;
-  --discontinued: #6B7280;
+  --discontinued: #5E6675;
+  --info: #1D4ED8;
+
+  /* Category Color Coding — Light "Daylight Neutral" (deep border/ink + soft fill) */
+  --cat-section-bg: #F2FCFA;
+  --cat-section-bar: #E6F8F5;
+  --cat-section-symbol-bg: #D5F3ED;
+  --cat-section-border: #0F766E;
+  --cat-section-border-strong: #115E59;
+  --cat-section-ink: #115E59;
+  --cat-section-icon: #0F766E;
+  --cat-section-divider: rgba(15, 118, 110, 0.28);
+
+  --cat-engine-bg: #FFFDF2;
+  --cat-engine-bar: #FEF6DC;
+  --cat-engine-symbol-bg: #FCECC2;
+  --cat-engine-border: #B45309;
+  --cat-engine-border-strong: #92400E;
+  --cat-engine-ink: #92400E;
+  --cat-engine-icon: #B45309;
+  --cat-engine-divider: rgba(180, 83, 9, 0.28);
+
+  --cat-machine-bg: #F3FAFF;
+  --cat-machine-bar: #E6F4FE;
+  --cat-machine-symbol-bg: #D3EBFD;
+  --cat-machine-border: #0369A1;
+  --cat-machine-border-strong: #075985;
+  --cat-machine-ink: #075985;
+  --cat-machine-icon: #0369A1;
+  --cat-machine-divider: rgba(3, 105, 161, 0.28);
+
+  --cat-component-bg: #F2FCF7;
+  --cat-component-bar: #E4F8EE;
+  --cat-component-symbol-bg: #D0F2E1;
+  --cat-component-border: #047857;
+  --cat-component-border-strong: #065F46;
+  --cat-component-ink: #065F46;
+  --cat-component-icon: #047857;
+  --cat-component-divider: rgba(4, 120, 87, 0.28);
+
+  --cat-part-bg: #F8F5FF;
+  --cat-part-bar: #EFE9FE;
+  --cat-part-symbol-bg: #E4DBFC;
+  --cat-part-border: #6D28D9;
+  --cat-part-border-strong: #5B21B6;
+  --cat-part-ink: #5B21B6;
+  --cat-part-icon: #6D28D9;
+  --cat-part-divider: rgba(109, 40, 217, 0.28);
 }
 
+/* Explicit Dark Theme Override — "Soft Graphite" */
 :root[data-theme="dark"],
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #0A0B0D;
-  --surface: #121418;
-  --surface-elevated: #1A1D23;
-  --border: #262A31;
-  --text: #E8EAED;
-  --text-muted: #9AA1AC;
+  --bg: #111317;
+  --surface: #181B21;
+  --surface-elevated: #20242C;
+  --border: #2B313B;
+  --border-strong: #3B4350;
+  --text: #EAECEF;
+  --text-muted: #9CA3B0;
   --accent: #F5A524;
+  --accent-hover: #E09112;
 
-  --ok: #22C55E;
-  --warning: #F59E0B;
-  --critical: #EF4444;
-  --discontinued: #6B7280;
+  --ok: #34D399;
+  --warning: #FBBF24;
+  --critical: #F87171;
+  --discontinued: #7D8594;
+  --info: #60A5FA;
+
+  /* Category Color Coding — Dark "Soft Graphite" (deep border/ink + soft fill) */
+  --cat-section-bg: #142224;
+  --cat-section-bar: #121E20;
+  --cat-section-symbol-bg: #153133;
+  --cat-section-border: #1F7A73;
+  --cat-section-border-strong: #2DD4BF;
+  --cat-section-ink: #99F6E4;
+  --cat-section-icon: #5EEAD4;
+  --cat-section-divider: rgba(45, 212, 191, 0.3);
+
+  --cat-engine-bg: #231D13;
+  --cat-engine-bar: #1E1911;
+  --cat-engine-symbol-bg: #332712;
+  --cat-engine-border: #B4690E;
+  --cat-engine-border-strong: #F5A524;
+  --cat-engine-ink: #FDE68A;
+  --cat-engine-icon: #FBBF24;
+  --cat-engine-divider: rgba(245, 165, 36, 0.32);
+
+  --cat-machine-bg: #141F28;
+  --cat-machine-bar: #121B23;
+  --cat-machine-symbol-bg: #162E40;
+  --cat-machine-border: #0F6FA3;
+  --cat-machine-border-strong: #38BDF8;
+  --cat-machine-ink: #BAE6FD;
+  --cat-machine-icon: #7DD3FC;
+  --cat-machine-divider: rgba(56, 189, 248, 0.3);
+
+  --cat-component-bg: #13221C;
+  --cat-component-bar: #111D18;
+  --cat-component-symbol-bg: #143227;
+  --cat-component-border: #117A57;
+  --cat-component-border-strong: #34D399;
+  --cat-component-ink: #A7F3D0;
+  --cat-component-icon: #6EE7B7;
+  --cat-component-divider: rgba(52, 211, 153, 0.3);
+
+  --cat-part-bg: #1D1829;
+  --cat-part-bar: #191423;
+  --cat-part-symbol-bg: #2B2142;
+  --cat-part-border: #6D42C7;
+  --cat-part-border-strong: #A78BFA;
+  --cat-part-ink: #DDD6FE;
+  --cat-part-icon: #C4B5FD;
+  --cat-part-divider: rgba(167, 139, 250, 0.3);
 }
 
-/* ----------------------------------------------------------------------------
-   Base Typography, Surface Separation & Tabular Numerals
-   ---------------------------------------------------------------------------- */
 @layer base {
   body {
     background-color: var(--bg);
@@ -137,12 +251,17 @@
     font-family: var(--font-body);
     font-size: var(--text-base);
     line-height: var(--leading-body);
+    font-weight: 400;
   }
 
   h1,
-  h2 {
+  h2,
+  h3 {
     font-family: var(--font-heading);
+    font-weight: 600;
     line-height: var(--leading-heading);
+    letter-spacing: -0.01em;
+    text-wrap: balance;
   }
 
   h1 {
@@ -151,6 +270,10 @@
 
   h2 {
     font-size: var(--text-h2);
+  }
+
+  h3 {
+    font-size: var(--text-h3);
   }
 }
 

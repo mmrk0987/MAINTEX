@@ -26,3 +26,8 @@
 | 10 | State Shortcutting / Terminal Tampering | `/updateRequests/REQ-1` | Non-admin `update` changing `status: 'Completed'` | `PERMISSION_DENIED` |
 | 11 | ID Poisoning / Resource Exhaustion | `/companies/../../etc/passwd` or 200-char ID | `create` / `get` with invalid doc ID | `PERMISSION_DENIED` |
 | 12 | PII Scraping via List Query | `/emailBroadcasts` or `/companies` | `list` as non-Super-Admin user | `PERMISSION_DENIED` |
+| 13 | Department Head Self-Elevation | `/companies/ACME/members/{uid}` | Regular member `update` or section-invite `create` setting `role: 'Department Head'` | `PERMISSION_DENIED` |
+| 14 | Company Invite Role Tampering | `/companies/ACME/members/{uid}` | Join via active `companyInvites` token issued for `Technician` with payload `role: 'Department Head'` | `PERMISSION_DENIED` |
+| 15 | Revoked Company Invite Reuse | `/companies/ACME/members/{uid}` | Join via `companyInvites` token where `active == false` | `PERMISSION_DENIED` |
+| 16 | Unauthorized Company Invite Creation / Listing | `/companies/ACME/companyInvites` | Non-admin `create` or `list` | `PERMISSION_DENIED` |
+

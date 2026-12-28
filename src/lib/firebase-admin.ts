@@ -1,21 +1,27 @@
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
-import fs from 'fs';
 
-const configUrl = new URL('../../firebase-applet-config.json', import.meta.url);
-const firebaseConfig = JSON.parse(fs.readFileSync(configUrl, 'utf-8'));
+export const configuredProjectId = (
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  ''
+).trim();
 
-const primaryApp = getApps().length
-  ? getApp()
-  : initializeApp({
-      projectId: firebaseConfig.projectId,
-    });
+const primaryApp = configuredProjectId
+  ? getApps().find((a) => a.name === '[DEFAULT]') ||
+    initializeApp({
+      projectId: configuredProjectId,
+    })
+  : null;
 
-export const adminAuth = getAuth(primaryApp);
+export const adminAuth: Auth | null = primaryApp ? getAuth(primaryApp) : null;
 
-export function getAdminAuthForProject(projectId: string): Auth {
+export function getAdminAuthForProject(projectId: string): Auth | null {
+  if (configuredProjectId) {
+    return adminAuth;
+  }
   const cleanId = (projectId || '').trim();
-  if (!cleanId || cleanId === firebaseConfig.projectId) {
+  if (!cleanId) {
     return adminAuth;
   }
   const appName = `project-${cleanId}`;

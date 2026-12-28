@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import { auth, googleAuthProvider, isFirebaseConfigured, missingFirebaseEnvVars, setInMemoryAccessToken } from '../lib/firebase.ts';
 import {
   CompanyWorkspaceProfile,
   PLANT_ROLES,
@@ -198,6 +198,8 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
+  const idTokenRef = useRef<string | null>(null);
+  idTokenRef.current = idToken;
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [knownGmailAccounts, setKnownGmailAccounts] = useState<GmailAccountSession[]>(
@@ -214,7 +216,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const forceProfileSyncRef = useRef<boolean>(false);
 
   const isFirebaseAuthenticated = Boolean(
-    auth.currentUser &&
+    isFirebaseConfigured &&
+      auth?.currentUser &&
       user &&
       auth.currentUser.uid === user.uid &&
       !String(user.uid).startsWith('domain-uid-')
@@ -358,22 +361,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      try {
+        const savedCustom = localStorage.getItem(CUSTOM_DOMAIN_SESSION_KEY);
+        if (savedCustom) {
+          const parsed = JSON.parse(savedCustom);
+          if (parsed?.email && typeof parsed.email === 'string') {
+            activateCustomDomainSession(parsed.email);
+            setLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      setUser(null);
+      setIdToken(null);
+      setLoading(false);
+      return;
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
         setUser(firebaseUser);
-        try {
-          const token = await firebaseUser.getIdToken();
-          setIdToken(token);
-          const email = firebaseUser.email || '';
-          const displayName = firebaseUser.displayName || email.split('@')[0];
-          if (email) {
-            registerKnownGmail(email, displayName, firebaseUser.photoURL);
-          }
-        } catch (err) {
-          console.error('Failed to get ID token:', err);
-          setIdToken(null);
+        const email = firebaseUser.email || '';
+        const displayName = firebaseUser.displayName || email.split('@')[0];
+        if (email) {
+          registerKnownGmail(email, displayName, firebaseUser.photoURL);
         }
         setLoading(false);
+        void firebaseUser
+          .getIdToken()
+          .then((token) => {
+            setIdToken(token);
+          })
+          .catch((err) => {
+            console.error('Failed to get ID token:', err);
+            setIdToken(null);
+          });
         return;
       }
 
@@ -403,7 +428,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (email: string, profileOverride?: Partial<CompanyWorkspaceProfile>) => {
       const trimmed = (email || '').trim().toLowerCase();
       if (!trimmed || !trimmed.includes('@')) {
-        setAuthError('অনুগ্রহ করে একটি সঠিক Gmail ঠিকানা লিখুন (যেমন: yourname@gmail.com)।');
+        setAuthError('Please enter a valid Gmail address (e.g. yourname@gmail.com).');
         return;
       }
       if (profileOverride) {
@@ -421,6 +446,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       profileOverride?: Partial<CompanyWorkspaceProfile>
     ): Promise<boolean> => {
       setAuthError(null);
+      if (!isFirebaseConfigured || !auth) {
+        setAuthError(
+          `Firebase is not configured. Missing environment variables: ${missingFirebaseEnvVars.join(', ')}.`
+        );
+        return false;
+      }
       forceProfileSyncRef.current = true;
       try {
         const customParams: Record<string, string> = {
@@ -454,18 +485,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
           setAuthError(
-            `ডোমেইন (${window.location.hostname}) Firebase Authorized Domains তালিকায় যুক্ত নেই। Cloud Firestore সিঙ্ক চালু করতে Firebase Console > Authentication > Settings > Authorized domains-এ এই ডোমেইনটি যোগ করুন, অথবা অনুমোদিত ডোমেইন থেকে Google দিয়ে Sign In করুন।`
+            `Domain (${window.location.hostname}) is not in the Firebase Authorized Domains list. Add it in Firebase Console > Authentication > Settings > Authorized domains to enable Cloud Firestore sync.`
           );
           return false;
         }
 
         if (code === 'auth/popup-closed-by-user') {
-          setAuthError('Google Sign-In পপ-আপটি বন্ধ করা হয়েছে। Cloud Firestore-এ ডাটা সেভ করতে আবার Sign In with Gmail বাটনে ক্লিক করুন।');
+          setAuthError('Google Sign-In popup was closed before completing authentication. Click Continue with Google to try again.');
           return false;
         }
 
         setAuthError(
-          `Google Sign-In ব্যর্থ হয়েছে (${code || msg || 'popup blocked'})। অনুগ্রহ করে ব্রাউজারের popup allow করে আবার "Sign In with Gmail" চেষ্টা করুন।`
+          `Google Sign-In failed (${code || msg || 'popup blocked'}). Please allow popups in your browser settings and try again.`
         );
         return false;
       }
@@ -497,25 +528,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     }
-    try {
-      await signOut(auth);
-    } catch {
-      // ignore
+    if (isFirebaseConfigured && auth) {
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore
+      }
     }
+    setInMemoryAccessToken(null, null);
     setUser(null);
     setIdToken(null);
   }, []);
 
   const authedFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
-      let currentToken = idToken;
-      if (auth.currentUser) {
+      let currentToken = idTokenRef.current;
+      if (isFirebaseConfigured && auth?.currentUser) {
         currentToken = await auth.currentUser.getIdToken();
-        setIdToken(currentToken);
+        if (currentToken && idTokenRef.current !== currentToken) {
+          idTokenRef.current = currentToken;
+          setIdToken((prev) => (prev === currentToken ? prev : currentToken));
+        }
       } else if (!currentToken && user) {
         currentToken = await user.getIdToken();
+        if (currentToken && idTokenRef.current !== currentToken) {
+          idTokenRef.current = currentToken;
+          setIdToken((prev) => (prev === currentToken ? prev : currentToken));
+        }
       }
-      let activeWorkspace = workspaceProfile;
+      let activeWorkspace = workspaceProfileRef.current;
       try {
         const stored = localStorage.getItem(WORKSPACE_STORAGE_KEY);
         if (stored) {
@@ -548,30 +589,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers,
       });
     },
-    [idToken, user, workspaceProfile]
+    [user]
+  );
+
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      idToken,
+      isFirebaseAuthenticated,
+      loading,
+      authError,
+      knownGmailAccounts,
+      workspaceProfile,
+      savedCompanies,
+      updateWorkspaceProfile,
+      removeSavedCompanyProfile,
+      signInWithGoogleAccountSelector,
+      signInDirectWithGmail,
+      switchGmailAccount,
+      logoutCompany,
+      logout,
+      authedFetch,
+    }),
+    [
+      user,
+      idToken,
+      isFirebaseAuthenticated,
+      loading,
+      authError,
+      knownGmailAccounts,
+      workspaceProfile,
+      savedCompanies,
+      updateWorkspaceProfile,
+      removeSavedCompanyProfile,
+      signInWithGoogleAccountSelector,
+      signInDirectWithGmail,
+      switchGmailAccount,
+      logoutCompany,
+      logout,
+      authedFetch,
+    ]
   );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        idToken,
-        isFirebaseAuthenticated,
-        loading,
-        authError,
-        knownGmailAccounts,
-        workspaceProfile,
-        savedCompanies,
-        updateWorkspaceProfile,
-        removeSavedCompanyProfile,
-        signInWithGoogleAccountSelector,
-        signInDirectWithGmail,
-        switchGmailAccount,
-        logoutCompany,
-        logout,
-        authedFetch,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

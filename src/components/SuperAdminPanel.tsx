@@ -84,6 +84,8 @@ import {
   PageHeader,
   StatusBadge,
 } from './ui/CmmsPrimitives.tsx';
+import { DataBackupPanel } from './DataBackupPanel.tsx';
+import { useLocalFirstSync } from '../context/LocalFirstSyncContext.tsx';
 
 export type SuperAdminTabId =
   | 'overview'
@@ -92,6 +94,7 @@ export type SuperAdminTabId =
   | 'companies'
   | 'subscriptions'
   | 'health'
+  | 'data-backup'
   | 'audit'
   | 'announcements';
 
@@ -144,6 +147,7 @@ interface SuperAdminPanelProps {
   onOpenScreenshotCard: (companyCode: string, companyName: string) => void;
   onRespondToUpdateRequest: (id: number, status: string, superAdminReply: string) => Promise<void> | void;
   onRefreshGlobalState: () => Promise<void> | void;
+  onNotify?: (tone: 'success' | 'error' | 'info', message: string) => void;
 }
 
 export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
@@ -159,7 +163,9 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   onOpenScreenshotCard,
   onRespondToUpdateRequest,
   onRefreshGlobalState,
+  onNotify,
 }) => {
+  const { syncStatus, needsRulesAttention } = useLocalFirstSync();
   const [activeTab, setActiveTab] = useState<SuperAdminTabId>('overview');
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
@@ -826,7 +832,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   ) => {
     const attachmentNote =
       attachmentNames.length > 0
-        ? `\n\n[সংযুক্ত ফাইল / Attached Files: ${attachmentNames.join(', ')}]`
+        ? `\n\n[Attached Files: ${attachmentNames.join(', ')}]`
         : '';
     const fullFooter = `\n\n---\n${OFFICIAL_SENDER_NAME}\nOfficial Email: ${OFFICIAL_SENDER_EMAIL}`;
     const params = new URLSearchParams({
@@ -967,6 +973,17 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       badge: overview.systemHealth.totalRecordsCount,
     },
     {
+      id: 'data-backup',
+      label: 'Data & Backup',
+      subtitle: 'Sync, Rules & PDF',
+      icon: ShieldCheck,
+      badge: needsRulesAttention
+        ? '!'
+        : syncStatus.pendingCount > 0
+        ? syncStatus.pendingCount
+        : undefined,
+    },
+    {
       id: 'audit',
       label: 'Global Audit Trail',
       subtitle: 'Cross-Company Logs',
@@ -1077,7 +1094,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             <button
               type="button"
               onClick={onOpenCreateCompanyModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>New Company</span>
@@ -1114,10 +1131,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <aside className="lg:col-span-3 cmms-card p-3 space-y-1.5">
           <div className="px-2.5 py-2 border-b border-[var(--border-color)] flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">
               Admin Folders
             </span>
-            <span className="text-[11px] font-mono-tech text-[var(--text-muted)]">
+            <span className="text-xs font-mono-tech text-[var(--text-muted)]">
               {SIDEBAR_TABS.length}
             </span>
           </div>
@@ -1132,7 +1149,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   onClick={() => setActiveTab(tab.id)}
                   className={`text-left px-3 py-2.5 rounded-lg transition-colors flex items-center justify-between gap-2 whitespace-nowrap lg:whitespace-normal shrink-0 lg:w-full min-h-[42px] cursor-pointer ${
                     isSelected
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-bold'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -1144,13 +1161,13 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold truncate">{tab.label}</div>
-                      <div className="text-[10px] text-[var(--text-muted)] hidden xl:block truncate">
+                      <div className="text-xs text-[var(--text-muted)] hidden xl:block truncate">
                         {tab.subtitle}
                       </div>
                     </div>
                   </div>
                   {tab.badge !== undefined && (
-                    <span className="text-[11px] font-mono-tech font-semibold text-[var(--text-secondary)] shrink-0 tabular-nums">
+                    <span className="text-xs font-mono-tech font-semibold text-[var(--text-secondary)] shrink-0 tabular-nums">
                       {tab.badge}
                     </span>
                   )}
@@ -1174,7 +1191,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <Building2 className="w-4 h-4 text-[var(--accent-color)]" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    <span className="text-2xl font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.companies.length}
                     </span>
                     <button
@@ -1185,7 +1202,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       Inspect All &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-2 text-xs text-[var(--text-muted)]">
                     Isolated workspaces via companyCode
                   </div>
                 </div>
@@ -1196,7 +1213,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <Users className="w-4 h-4 text-emerald-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    <span className="text-2xl font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.allUsers.length}
                     </span>
                     <button
@@ -1207,7 +1224,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       Manage Users &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                  <div className="mt-2 text-xs text-[var(--text-muted)] tabular-nums">
                     {
                       overview.allUsers.filter(
                         (u) =>
@@ -1231,7 +1248,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <Database className="w-4 h-4 text-[var(--accent-color)]" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    <span className="text-2xl font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.systemHealth.totalRecordsCount}
                     </span>
                     <button
@@ -1242,7 +1259,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       DB Health &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)] font-mono-tech tabular-nums">
+                  <div className="mt-2 text-xs text-[var(--text-muted)] font-mono-tech tabular-nums">
                     Uptime: {formatUptime(overview.systemHealth.serverUptimeSeconds + liveUptimeOffset)}
                   </div>
                 </div>
@@ -1253,7 +1270,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <CreditCard className="w-4 h-4 text-emerald-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    <span className="text-2xl font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.subscriptions.filter((s) => s.status === 'Active').length}
                     </span>
                     <button
@@ -1264,7 +1281,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       Configure Plans &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-2 text-xs text-[var(--text-muted)]">
                     Free / Pro / Enterprise quota control
                   </div>
                 </div>
@@ -1275,7 +1292,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <Activity className="w-4 h-4 text-amber-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    <span className="text-2xl font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {overview.globalLogs.length}
                     </span>
                     <button
@@ -1286,7 +1303,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       Audit Trail &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-2 text-xs text-[var(--text-muted)]">
                     Cross-company mutations &amp; logs
                   </div>
                 </div>
@@ -1297,7 +1314,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <MessageSquarePlus className="w-4 h-4 text-amber-500" />
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                    <span className="text-2xl font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                       {pendingUpdateCount}
                     </span>
                     <button
@@ -1308,7 +1325,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       Review Queue &rarr;
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                  <div className="mt-2 text-xs text-[var(--text-muted)] tabular-nums">
                     {activeBroadcastCount} active broadcast banner(s)
                   </div>
                 </div>
@@ -1317,7 +1334,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
                 <div className="cmms-card overflow-hidden">
                   <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
+                    <h3 className="text-xs font-semibold text-[var(--text-heading)]">
                       Registered Company Workspaces
                     </h3>
                     <button
@@ -1344,10 +1361,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                           className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[var(--bg-secondary)]/50 transition-colors"
                         >
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                            <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
                               {comp.companyName}
                             </div>
-                            <div className="text-[11px] font-mono-tech text-[var(--text-secondary)] truncate">
+                            <div className="text-xs font-mono-tech text-[var(--text-secondary)] truncate">
                               {comp.companyCode} &middot; {comp.userCount} Users &middot;{' '}
                               {comp.machineCount} Machines
                             </div>
@@ -1365,7 +1382,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               onClick={() =>
                                 onSelectCompanyWorkspace(comp.companyCode, comp.companyName)
                               }
-                              className="px-3 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[36px] cursor-pointer"
+                              className="px-3 py-1.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[36px] cursor-pointer"
                             >
                               Open &rarr;
                             </button>
@@ -1378,7 +1395,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                 <div className="cmms-card overflow-hidden">
                   <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
+                    <h3 className="text-xs font-semibold text-[var(--text-heading)]">
                       Latest Cross-Company Audit Events
                     </h3>
                     <button
@@ -1399,7 +1416,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <div className="divide-y divide-[var(--border-color)]">
                       {overview.globalLogs.slice(0, 5).map((log) => (
                         <div key={`${log.id}-${log.createdAt}`} className="px-4 py-3 space-y-0.5">
-                          <div className="flex items-center justify-between text-[11px] font-mono-tech gap-2">
+                          <div className="flex items-center justify-between text-xs font-mono-tech gap-2">
                             <span className="font-semibold text-[var(--accent-text)] truncate">
                               [{log.companyCode || 'GLOBAL'}] {log.action}
                             </span>
@@ -1410,7 +1427,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                           <div className="text-xs text-[var(--text-primary)] truncate">
                             {log.details}
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] font-mono-tech truncate">
+                          <div className="text-xs text-[var(--text-secondary)] font-mono-tech truncate">
                             {log.actorEmail} &middot; {log.actorRole}
                           </div>
                         </div>
@@ -1439,20 +1456,20 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         BCC Privacy Active
                       </StatusBadge>
                     </div>
-                    <h3 className="text-base font-bold text-[var(--text-heading)]">
+                    <h3 className="text-base font-semibold text-[var(--text-heading)]">
                       Mass Email Broadcast &amp; File Attachment System
                     </h3>
                     <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                      সকল প্রাপককে <strong>BCC</strong>-তে রেখে নিরাপদভাবে অফিশিয়াল ইমেইল ও অ্যাটাচমেন্ট পাঠান—এক কোম্পানির ইউজার অন্য কারো ঠিকানা দেখতে পাবেন না।
+                      Send official announcements and attachments using <strong>BCC</strong> privacy so users from separate facilities cannot see each other&apos;s email addresses.
                     </p>
                   </div>
 
                   <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs space-y-1 min-w-[230px]">
-                    <div className="text-[11px] text-[var(--text-muted)]">Selected Audience</div>
-                    <div className="text-lg font-bold font-mono-tech text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    <div className="text-xs text-[var(--text-muted)]">Selected Audience</div>
+                    <div className="text-lg font-semibold font-mono-tech text-emerald-600 dark:text-emerald-400 tabular-nums">
                       {finalRecipientEmails.length} User(s) in BCC
                     </div>
-                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    <div className="text-xs text-[var(--text-secondary)] truncate">
                       {targetAudienceSummaryLabel}
                     </div>
                   </div>
@@ -1461,7 +1478,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 {lastDispatchedRecord && (
                   <div className="p-4 rounded-xl cmms-badge-success flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2 text-xs font-bold">
+                      <div className="flex items-center gap-2 text-xs font-semibold">
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>
                           Ready [{lastDispatchedRecord.record.broadcastCode}] — &ldquo;
@@ -1485,7 +1502,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 min-h-[40px]"
+                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px]"
                       >
                         <Send className="w-3.5 h-3.5" />
                         <span>Open in Gmail &amp; Send</span>
@@ -1525,7 +1542,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 <div className="cmms-card p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
                     <div>
-                      <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                      <h4 className="text-sm font-semibold text-[var(--text-heading)]">
                         Step 1: Select Target Recipients (BCC)
                       </h4>
                       <p className="text-xs text-[var(--text-secondary)]">
@@ -1537,10 +1554,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
                     {[
-                      { id: 'ALL_USERS', label: 'All Users (সব ইউজার)' },
-                      { id: 'BY_COMPANY', label: 'By Company (কোম্পানি)' },
-                      { id: 'BY_ROLE', label: 'By Role (পদবী)' },
-                      { id: 'MANUAL', label: 'Manual Pick (ম্যানুয়াল)' },
+                      { id: 'ALL_USERS', label: 'All Users' },
+                      { id: 'BY_COMPANY', label: 'By Company' },
+                      { id: 'BY_ROLE', label: 'By Role' },
+                      { id: 'MANUAL', label: 'Manual Pick' },
                     ].map((mode) => (
                       <button
                         key={mode.id}
@@ -1693,7 +1710,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                   <div className="font-mono-tech font-semibold text-[var(--text-primary)] truncate">
                                     {u.email}
                                   </div>
-                                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                                  <div className="text-xs text-[var(--text-secondary)] truncate">
                                     {u.displayName} &middot; {u.companyCode || 'GLOBAL'} &middot;{' '}
                                     {u.role}
                                   </div>
@@ -1724,7 +1741,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       type="button"
                       disabled={finalRecipientEmails.length === 0}
                       onClick={() => setEmailStep(1)}
-                      className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-semibold min-h-[42px] cursor-pointer"
+                      className="px-5 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--on-accent)] text-xs font-semibold min-h-[42px] cursor-pointer"
                     >
                       Next: Compose Email ({finalRecipientEmails.length} Recipients) &rarr;
                     </button>
@@ -1737,7 +1754,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 <div className="cmms-card p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
                     <div>
-                      <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                      <h4 className="text-sm font-semibold text-[var(--text-heading)]">
                         Step 2: Compose Official Email &amp; Attach Files
                       </h4>
                       <p className="text-xs text-[var(--text-secondary)]">
@@ -1756,24 +1773,24 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   <div className="space-y-1.5">
                     <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                      Quick Official Templates (এক ক্লিকে টেমপ্লেট লোড করুন):
+                      Quick Official Templates:
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {[
                         {
-                          label: 'সিস্টেম আপডেট নোটিশ',
+                          label: 'System Update Notice',
                           subject: 'Official System Update & New Features — MAINTEX CMMS',
-                          body: `প্রিয় প্ল্যান্ট অ্যাডমিন ও ইঞ্জিনিয়ারবৃন্দ,\n\nআপনাদের জানানো যাচ্ছে যে MAINTEX Industrial CMMS প্ল্যাটফর্মে নতুন আপডেট এবং পারফরম্যান্স অপ্টিমাইজেশন যুক্ত করা হয়েছে।\n\nপ্রধান পরিবর্তনসমূহ:\n১. ফোল্ডার-স্টাইল মেশিন ও অ্যাসেট হায়ারার্কি\n২. প্রিন্ট-রেডি ওয়ার্ক অর্ডার, গেট পাস ও পারচেজ অর্ডার\n৩. উন্নত মাল্টি-কোম্পানি ডেটা সিকিউরিটি\n\nযেকোনো সহযোগিতায় আমাদের সাথে যোগাযোগ করুন।\n\nধন্যবাদান্তে,\n${OFFICIAL_SENDER_NAME}`,
+                          body: `Dear Plant Administrators & Maintenance Engineers,\n\nNew updates and performance optimizations have been deployed on MAINTEX Industrial CMMS.\n\nHighlights:\n1. Improved asset hierarchy explorer and machine telemetry\n2. Print-ready work orders, gate passes, and purchase orders\n3. Enhanced multi-company workspace isolation\n\nPlease contact support if you need assistance.\n\nBest Regards,\n${OFFICIAL_SENDER_NAME}`,
                         },
                         {
-                          label: 'মাসিক মেইনটেন্যান্স নির্দেশনা',
+                          label: 'Monthly PM Audit Directive',
                           subject: 'Monthly Preventive Maintenance & Store Audit Directive',
                           body: `Dear Plant Management & Maintenance Team,\n\nPlease ensure that all pending Preventive Maintenance (PM) schedules and Low Stock Spare Part requisitions for this month are updated in your company workspace.\n\nPlease find any attached guidelines or checklists with this email.\n\nBest Regards,\n${OFFICIAL_SENDER_NAME}`,
                         },
                         {
-                          label: 'সার্ভার মেইনটেন্যান্স অ্যালার্ট',
+                          label: 'Database Maintenance Notice',
                           subject: 'Scheduled Cloud Database Backup & Maintenance Notice',
-                          body: `প্রিয় ব্যবহারকারী,\n\nসিস্টেমের নিয়মিত ক্লাউড ডাটাবেস ব্যাকআপ এবং সিকিউরিটি আপগ্রেডের কাজ সফলভাবে সম্পন্ন হয়েছে। আপনাদের সকল প্ল্যান্টের ডেটা সম্পূর্ণ সুরক্ষিত রয়েছে।\n\nধন্যবাদান্তে,\n${OFFICIAL_SENDER_NAME}`,
+                          body: `Dear Users,\n\nRoutine cloud database backup and security upgrades have been completed successfully. All plant records remain intact and operational.\n\nBest Regards,\n${OFFICIAL_SENDER_NAME}`,
                         },
                       ].map((tpl) => (
                         <button
@@ -1783,7 +1800,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             setEmailSubject(tpl.subject);
                             setEmailBodyText(tpl.body);
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] min-h-[36px] cursor-pointer"
+                          className="px-3 py-1.5 rounded-[6px] bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] min-h-[36px] cursor-pointer"
                         >
                           + {tpl.label}
                         </button>
@@ -1793,7 +1810,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                      Email Subject (ইমেইলের বিষয়) *
+                      Email Subject *
                     </label>
                     <input
                       type="text"
@@ -1807,7 +1824,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                      Email Message Text (ইমেইলের বিস্তারিত বার্তা) *
+                      Email Message Text *
                     </label>
                     <textarea
                       rows={6}
@@ -1852,7 +1869,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 <div className="font-semibold text-[var(--text-primary)] truncate">
                                   {att.name}
                                 </div>
-                                <div className="text-[11px] font-mono-tech text-[var(--text-muted)] tabular-nums">
+                                <div className="text-xs font-mono-tech text-[var(--text-muted)] tabular-nums">
                                   {Math.max(1, Math.round(att.sizeBytes / 1024))} KB
                                 </div>
                               </div>
@@ -1874,7 +1891,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   {showEmailPreview && (
                     <div className="p-4 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-2">
-                      <div className="text-xs font-bold text-[var(--text-heading)]">
+                      <div className="text-xs font-semibold text-[var(--text-heading)]">
                         {emailSubject || '(No Subject Yet)'}
                       </div>
                       <div className="text-xs whitespace-pre-wrap text-[var(--text-secondary)]">
@@ -1895,7 +1912,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       type="button"
                       disabled={!emailSubject.trim() || !emailBodyText.trim()}
                       onClick={() => setEmailStep(2)}
-                      className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-semibold min-h-[42px] cursor-pointer"
+                      className="px-5 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--on-accent)] text-xs font-semibold min-h-[42px] cursor-pointer"
                     >
                       Next: Preview &amp; Dispatch &rarr;
                     </button>
@@ -1907,7 +1924,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               {emailStep === 2 && (
                 <div className="cmms-card p-5 space-y-4">
                   <div className="border-b border-[var(--border-color)] pb-3">
-                    <h4 className="text-sm font-bold text-[var(--text-heading)]">
+                    <h4 className="text-sm font-semibold text-[var(--text-heading)]">
                       Step 3: Review Broadcast &amp; Dispatch
                     </h4>
                     <p className="text-xs text-[var(--text-secondary)]">
@@ -1917,23 +1934,23 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                   <div className="rounded-xl overflow-hidden border border-[var(--border-color)] bg-white text-slate-900">
                     <div className="bg-[#0070F3] text-white px-5 py-3.5">
-                      <div className="text-[10px] font-mono-tech uppercase tracking-wider opacity-90">
+                      <div className="text-xs font-mono-tech opacity-90">
                         OFFICIAL PLATFORM COMMUNICATION
                       </div>
-                      <div className="text-base font-bold mt-0.5">{OFFICIAL_SENDER_NAME}</div>
+                      <div className="text-base font-semibold mt-0.5">{OFFICIAL_SENDER_NAME}</div>
                       <div className="text-xs opacity-90 font-mono-tech">
                         &lt;{OFFICIAL_SENDER_EMAIL}&gt;
                       </div>
                     </div>
                     <div className="p-5 space-y-3 text-xs leading-relaxed">
-                      <div className="font-bold text-sm border-b border-slate-200 pb-2">
+                      <div className="font-semibold text-sm border-b border-slate-200 pb-2">
                         {emailSubject || '(No Subject Yet)'}
                       </div>
                       <div className="whitespace-pre-wrap text-slate-700">
                         {emailBodyText || '(Empty body)'}
                       </div>
                       {emailAttachments.length > 0 && (
-                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
                           <strong>Attached Files ({emailAttachments.length}):</strong>
                           <ul className="list-disc list-inside mt-1">
                             {emailAttachments.map((a, i) => (
@@ -1945,7 +1962,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         </div>
                       )}
                     </div>
-                    <div className="bg-slate-100 px-5 py-2.5 text-[11px] text-slate-600 border-t border-slate-200">
+                    <div className="bg-slate-100 px-5 py-2.5 text-xs text-slate-600 border-t border-slate-200">
                       Recipients: <strong>{finalRecipientEmails.length} User(s) in BCC</strong> &middot; {targetAudienceSummaryLabel}
                     </div>
                   </div>
@@ -1966,7 +1983,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         finalRecipientEmails.length === 0
                       }
                       onClick={() => setConfirmSendModalOpen(true)}
-                      className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-2 min-h-[42px] cursor-pointer"
+                      className="px-5 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--on-accent)] text-xs font-semibold inline-flex items-center gap-2 min-h-[42px] cursor-pointer"
                     >
                       <Send className="w-3.5 h-3.5" />
                       <span>Confirm &amp; Send ({finalRecipientEmails.length} Users)</span>
@@ -1978,10 +1995,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               {/* Sent Broadcast History */}
               <div className="cmms-card overflow-hidden">
                 <div className="px-4 py-3.5 border-b border-[var(--border-color)]">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
+                  <h4 className="text-xs font-semibold text-[var(--text-heading)]">
                     Sent Mass Email History ({(overview.emailBroadcasts || []).length})
                   </h4>
-                  <p className="text-[11px] text-[var(--text-secondary)]">
+                  <p className="text-xs text-[var(--text-secondary)]">
                     Audit log of broadcasts sent from {OFFICIAL_SENDER_NAME} &lt;{OFFICIAL_SENDER_EMAIL}&gt;
                   </p>
                 </div>
@@ -1999,14 +2016,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       {(overview.emailBroadcasts || []).map((b) => (
                         <div key={b.broadcastCode} className="p-4 space-y-2 text-xs">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono-tech font-bold text-[var(--accent-text)]">
+                            <span className="font-mono-tech font-semibold text-[var(--accent-text)]">
                               {b.broadcastCode}
                             </span>
                             <StatusBadge tone="info">{b.recipientCount} BCC</StatusBadge>
                           </div>
-                          <div className="font-bold text-[var(--text-heading)]">{b.subject}</div>
+                          <div className="font-semibold text-[var(--text-heading)]">{b.subject}</div>
                           <p className="text-[var(--text-secondary)] line-clamp-2">{b.bodyText}</p>
-                          <div className="text-[11px] text-[var(--text-muted)] font-mono-tech">
+                          <div className="text-xs text-[var(--text-muted)] font-mono-tech">
                             {new Date(b.sentAt).toLocaleString()}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -2039,7 +2056,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
-                          <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                          <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-secondary)]">
                             <th className="py-2.5 px-4">Code &amp; Date</th>
                             <th className="py-2.5 px-3">Subject &amp; Message</th>
                             <th className="py-2.5 px-3">Audience &amp; BCC</th>
@@ -2054,18 +2071,18 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
                             >
                               <td className="py-2.5 px-4 font-mono-tech">
-                                <div className="font-bold text-[var(--accent-text)]">
+                                <div className="font-semibold text-[var(--accent-text)]">
                                   {b.broadcastCode}
                                 </div>
-                                <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                <div className="text-xs text-[var(--text-secondary)] tabular-nums">
                                   {new Date(b.sentAt).toLocaleString()}
                                 </div>
                               </td>
                               <td className="py-2.5 px-3 max-w-xs">
-                                <div className="font-bold text-[var(--text-primary)] truncate">
+                                <div className="font-semibold text-[var(--text-primary)] truncate">
                                   {b.subject}
                                 </div>
-                                <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                                <div className="text-xs text-[var(--text-secondary)] truncate">
                                   {b.bodyText}
                                 </div>
                               </td>
@@ -2073,19 +2090,19 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 <div className="font-semibold text-[var(--text-primary)] tabular-nums">
                                   {b.recipientCount} Users (BCC)
                                 </div>
-                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                <div className="text-xs text-[var(--text-secondary)]">
                                   {b.targetAudienceLabel}
                                 </div>
                               </td>
                               <td className="py-2.5 px-3">
                                 {b.attachments.length === 0 ? (
-                                  <span className="text-[11px] text-[var(--text-muted)]">None</span>
+                                  <span className="text-xs text-[var(--text-muted)]">None</span>
                                 ) : (
                                   <div className="space-y-0.5">
                                     {b.attachments.map((att, idx) => (
                                       <div
                                         key={idx}
-                                        className="text-[11px] font-mono-tech text-[var(--text-primary)] truncate max-w-[160px]"
+                                        className="text-xs font-mono-tech text-[var(--text-primary)] truncate max-w-[160px]"
                                       >
                                         {att.name}
                                       </div>
@@ -2104,14 +2121,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                     )}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                                   >
                                     Send via Gmail
                                   </a>
                                   <button
                                     type="button"
                                     onClick={() => handleDownloadEmlFile(b)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
                                   >
                                     .EML
                                   </button>
@@ -2135,7 +2152,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             <div className="cmms-card overflow-hidden">
               <div className="p-4 border-b border-[var(--border-color)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-heading)]">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)]">
                     Registered User Directory ({filteredUsers.length})
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -2205,10 +2222,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         <div key={`${u.id}-${u.email}-${u.companyCode}`} className="p-4 space-y-2.5 text-xs">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="font-mono-tech font-bold text-[var(--text-heading)] truncate">
+                              <div className="font-mono-tech font-semibold text-[var(--text-heading)] truncate">
                                 {u.email}
                               </div>
-                              <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                              <div className="text-xs text-[var(--text-secondary)] truncate">
                                 {u.displayName} &middot; {u.companyCode}
                               </div>
                             </div>
@@ -2216,7 +2233,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               {isSuspended ? 'Suspended' : 'Active'}
                             </StatusBadge>
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
+                          <div className="text-xs text-[var(--text-secondary)]">
                             Role: <strong className="text-[var(--text-primary)]">{u.role}</strong> &middot;{' '}
                             <span className="font-mono-tech">{u.shift}</span>
                           </div>
@@ -2254,7 +2271,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-secondary)]">
                           <th className="py-2.5 px-4">User Email &amp; Name</th>
                           <th className="py-2.5 px-3">Company Workspace</th>
                           <th className="py-2.5 px-3">Role &amp; Shift</th>
@@ -2276,7 +2293,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
                                   {u.email}
                                 </div>
-                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                <div className="text-xs text-[var(--text-secondary)]">
                                   {u.displayName}
                                 </div>
                               </td>
@@ -2284,13 +2301,13 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 <div className="font-semibold text-[var(--text-primary)]">
                                   {u.companyName || u.companyCode}
                                 </div>
-                                <div className="text-[11px] font-mono-tech text-[var(--accent-text)]">
+                                <div className="text-xs font-mono-tech text-[var(--accent-text)]">
                                   {u.companyCode}
                                 </div>
                               </td>
                               <td className="py-2.5 px-3">
                                 <div className="font-semibold text-[var(--text-primary)]">{u.role}</div>
-                                <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                                <div className="text-xs font-mono-tech text-[var(--text-secondary)]">
                                   {u.shift}
                                 </div>
                               </td>
@@ -2299,7 +2316,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                   {isSuspended ? 'Suspended' : 'Active'}
                                 </StatusBadge>
                               </td>
-                              <td className="py-2.5 px-3 font-mono-tech text-[11px] text-[var(--text-secondary)] tabular-nums">
+                              <td className="py-2.5 px-3 font-mono-tech text-xs text-[var(--text-secondary)] tabular-nums">
                                 {new Date(u.lastSyncedAt).toLocaleString()}
                               </td>
                               <td className="py-2.5 px-4 text-right">
@@ -2312,7 +2329,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                       setEditUserShift(u.shift || PLANT_SHIFTS[0]);
                                       setEditUserStatus(isSuspended ? 'Suspended' : 'Active');
                                     }}
-                                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-color)] text-[11px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-color)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
                                   >
                                     <Edit3 className="w-3 h-3" />
                                     <span>Edit</span>
@@ -2320,7 +2337,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleQuickToggleUserSuspend(u)}
-                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                                       isSuspended ? 'cmms-badge-success' : 'cmms-badge-critical'
                                     }`}
                                   >
@@ -2356,7 +2373,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             <div className="space-y-4">
               <div className="cmms-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-heading)]">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)]">
                     All Registered Companies ({filteredCompanies.length})
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -2423,7 +2440,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         <div className="space-y-2.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <h4 className="text-sm font-bold text-[var(--text-heading)] truncate">
+                              <h4 className="text-sm font-semibold text-[var(--text-heading)] truncate">
                                 {comp.companyName}
                               </h4>
                               <div className="text-xs font-mono-tech text-[var(--accent-text)] font-semibold mt-0.5">
@@ -2451,26 +2468,26 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                           <div className="pt-2.5 border-t border-[var(--border-color)] grid grid-cols-5 gap-2 text-center font-mono-tech tabular-nums">
                             <div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                              <div className="text-sm font-semibold text-[var(--text-primary)]">
                                 {comp.userCount}
                               </div>
-                              <div className="text-[10px] text-[var(--text-secondary)]">Users</div>
+                              <div className="text-xs text-[var(--text-secondary)]">Users</div>
                             </div>
                             <div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                              <div className="text-sm font-semibold text-[var(--text-primary)]">
                                 {comp.departmentCount}
                               </div>
-                              <div className="text-[10px] text-[var(--text-secondary)]">Depts</div>
+                              <div className="text-xs text-[var(--text-secondary)]">Depts</div>
                             </div>
                             <div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                              <div className="text-sm font-semibold text-[var(--text-primary)]">
                                 {comp.machineCount}
                               </div>
-                              <div className="text-[10px] text-[var(--text-secondary)]">Machines</div>
+                              <div className="text-xs text-[var(--text-secondary)]">Machines</div>
                             </div>
                             <div>
                               <div
-                                className={`text-sm font-bold ${
+                                className={`text-sm font-semibold ${
                                   comp.openBreakdowns > 0
                                     ? 'text-red-600 dark:text-red-400'
                                     : 'text-emerald-600 dark:text-emerald-400'
@@ -2478,13 +2495,13 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               >
                                 {comp.openBreakdowns}
                               </div>
-                              <div className="text-[10px] text-[var(--text-secondary)]">Faults</div>
+                              <div className="text-xs text-[var(--text-secondary)]">Faults</div>
                             </div>
                             <div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">
+                              <div className="text-sm font-semibold text-[var(--text-primary)]">
                                 {comp.sparePartCount}
                               </div>
-                              <div className="text-[10px] text-[var(--text-secondary)]">Spares</div>
+                              <div className="text-xs text-[var(--text-secondary)]">Spares</div>
                             </div>
                           </div>
                         </div>
@@ -2504,7 +2521,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               onClick={() =>
                                 onSelectCompanyWorkspace(comp.companyCode, comp.companyName)
                               }
-                              className="flex-1 py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer"
+                              className="flex-1 py-2 px-3 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px] cursor-pointer"
                             >
                               <Unlock className="w-3.5 h-3.5" />
                               <span>Enter Workspace</span>
@@ -2535,7 +2552,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
                           {confirmDeleteCode === comp.companyCode && (
                             <div className="p-3 rounded-lg cmms-badge-critical space-y-2 text-xs">
-                              <div className="font-bold">
+                              <div className="font-semibold">
                                 Confirm permanent deletion of &ldquo;{comp.companyName}&rdquo; (
                                 {comp.companyCode})?
                               </div>
@@ -2563,7 +2580,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                       setDeletingCode(null);
                                     }
                                   }}
-                                  className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold cursor-pointer"
+                                  className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold cursor-pointer"
                                 >
                                   {deletingCode === comp.companyCode
                                     ? 'Deleting...'
@@ -2587,7 +2604,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           {activeTab === 'subscriptions' && (
             <div className="space-y-4">
               <div className="cmms-card p-4">
-                <h3 className="text-sm font-bold text-[var(--text-heading)]">
+                <h3 className="text-sm font-semibold text-[var(--text-heading)]">
                   Subscription Plans, Expiration &amp; Resource Quota Control
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
@@ -2610,10 +2627,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       <div key={sub.companyCode} className="p-4 space-y-2.5 text-xs">
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <div className="font-bold text-[var(--text-heading)]">
+                            <div className="font-semibold text-[var(--text-heading)]">
                               {sub.companyName}
                             </div>
-                            <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                            <div className="text-xs font-mono-tech text-[var(--text-secondary)]">
                               {sub.companyCode} &middot; Exp: {sub.expiresAt}
                             </div>
                           </div>
@@ -2621,7 +2638,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             {sub.plan} &middot; {sub.status}
                           </StatusBadge>
                         </div>
-                        <div className="grid grid-cols-3 gap-2 font-mono-tech text-[11px] tabular-nums">
+                        <div className="grid grid-cols-3 gap-2 font-mono-tech text-xs tabular-nums">
                           <div>Machines: {usedMachines}/{sub.maxMachines}</div>
                           <div>Users: {usedUsers}/{sub.maxUsers}</div>
                           <div>Spares: {usedStore}/{sub.maxStoreItems}</div>
@@ -2643,7 +2660,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-secondary)]">
                         <th className="py-2.5 px-4">Company &amp; Location</th>
                         <th className="py-2.5 px-3">Plan Tier</th>
                         <th className="py-2.5 px-3">Status &amp; Expiry</th>
@@ -2668,10 +2685,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
                           >
                             <td className="py-3 px-4">
-                              <div className="font-bold text-[var(--text-primary)]">
+                              <div className="font-semibold text-[var(--text-primary)]">
                                 {sub.companyName}
                               </div>
-                              <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                              <div className="text-xs font-mono-tech text-[var(--text-secondary)]">
                                 {sub.companyCode} &middot; {sub.plantLocation}
                               </div>
                             </td>
@@ -2682,7 +2699,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               <StatusBadge tone={sub.status === 'Active' ? 'success' : 'warning'}>
                                 {sub.status}
                               </StatusBadge>
-                              <div className="text-[11px] text-[var(--text-secondary)] mt-1">
+                              <div className="text-xs text-[var(--text-secondary)] mt-1">
                                 Exp: {sub.expiresAt}
                               </div>
                             </td>
@@ -2765,10 +2782,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <span>Firestore Connection</span>
                     <Server className="w-4 h-4 text-emerald-500" />
                   </div>
-                  <div className="text-lg font-bold font-mono-tech text-emerald-600 dark:text-emerald-400">
+                  <div className="text-lg font-semibold font-mono-tech text-emerald-600 dark:text-emerald-400">
                     {overview.systemHealth.dbStatus}
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
+                  <div className="text-xs text-[var(--text-secondary)]">
                     {overview.systemHealth.databaseEngine}
                   </div>
                 </div>
@@ -2778,10 +2795,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <span>Total Firestore Records</span>
                     <Database className="w-4 h-4 text-[var(--accent-color)]" />
                   </div>
-                  <div className="text-lg font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                  <div className="text-lg font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                     {overview.systemHealth.totalRecordsCount} Records
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
+                  <div className="text-xs text-[var(--text-secondary)]">
                     Across Firestore Collections
                   </div>
                 </div>
@@ -2791,10 +2808,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <span>Server Uptime &amp; Snapshot</span>
                     <Clock className="w-4 h-4 text-amber-500" />
                   </div>
-                  <div className="text-lg font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                  <div className="text-lg font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                     {formatUptime(overview.systemHealth.serverUptimeSeconds + liveUptimeOffset)}
                   </div>
-                  <div className="text-[11px] font-mono-tech text-[var(--text-secondary)] tabular-nums">
+                  <div className="text-xs font-mono-tech text-[var(--text-secondary)] tabular-nums">
                     Last Snapshot: {new Date(overview.systemHealth.lastBackupAt).toLocaleTimeString()}
                   </div>
                 </div>
@@ -2802,7 +2819,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
               <div className="cmms-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="space-y-1 max-w-xl">
-                  <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)] flex items-center gap-2">
                     <HardDriveDownload className="w-4 h-4 text-[var(--accent-color)]" />
                     <span>Manual Backup &amp; Snapshot Recovery</span>
                   </h3>
@@ -2828,7 +2845,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     type="button"
                     onClick={() => handleTriggerManualBackup(backupTargetCompany)}
                     disabled={runningBackup}
-                    className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+                    className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>{runningBackup ? 'Generating...' : 'Download Backup (.JSON)'}</span>
@@ -2849,7 +2866,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
               <div className="cmms-card overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-heading)]">
+                  <h3 className="text-xs font-semibold text-[var(--text-heading)]">
                     Firestore Collection Breakdown
                   </h3>
                   <span className="text-xs font-mono-tech text-[var(--text-secondary)] tabular-nums">
@@ -2865,7 +2882,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       <span className="text-xs font-mono-tech text-[var(--text-secondary)] truncate">
                         {tbl.tableName}
                       </span>
-                      <span className="text-sm font-bold font-mono-tech text-[var(--text-heading)] tabular-nums">
+                      <span className="text-sm font-semibold font-mono-tech text-[var(--text-heading)] tabular-nums">
                         {tbl.count}
                       </span>
                     </div>
@@ -2876,13 +2893,20 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           )}
 
           {/* =================================================================
+              TAB 6B: DATA & BACKUP (LOCAL-FIRST SYNC, RULES & MONTHLY PDF)
+              ================================================================= */}
+          {activeTab === 'data-backup' && (
+            <DataBackupPanel currentPlantState={currentPlantData} onNotify={onNotify} />
+          )}
+
+          {/* =================================================================
               TAB 7: GLOBAL AUDIT TRAIL & LOGS
               ================================================================= */}
           {activeTab === 'audit' && (
             <div className="cmms-card overflow-hidden">
               <div className="p-4 border-b border-[var(--border-color)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-heading)]">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)]">
                     Global Real-Time Audit Trail ({filteredLogs.length})
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -2960,15 +2984,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       <div key={`${log.id}-${log.createdAt}-${log.entityCode}`} className="p-4 space-y-1.5 text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <StatusBadge tone="info">{log.companyCode || 'GLOBAL'}</StatusBadge>
-                          <span className="text-[11px] font-mono-tech text-[var(--text-muted)] tabular-nums">
+                          <span className="text-xs font-mono-tech text-[var(--text-muted)] tabular-nums">
                             {new Date(log.createdAt).toLocaleString()}
                           </span>
                         </div>
-                        <div className="font-mono-tech font-bold text-[var(--text-heading)]">
+                        <div className="font-mono-tech font-semibold text-[var(--text-heading)]">
                           {log.action} &middot; {log.entityCode}
                         </div>
                         <p className="text-[var(--text-primary)]">{log.details}</p>
-                        <div className="text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                        <div className="text-xs font-mono-tech text-[var(--text-secondary)]">
                           {log.actorEmail} ({log.actorRole}) &middot; {log.module}
                         </div>
                       </div>
@@ -2979,7 +3003,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-mono-tech uppercase text-[var(--text-secondary)]">
+                        <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-mono-tech text-[var(--text-secondary)]">
                           <th className="py-2.5 px-4">Timestamp</th>
                           <th className="py-2.5 px-3">Company</th>
                           <th className="py-2.5 px-3">Actor Email &amp; Role</th>
@@ -2994,7 +3018,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             key={`${log.id}-${log.createdAt}-${log.entityCode}`}
                             className="hover:bg-[var(--bg-secondary)]/50 transition-colors"
                           >
-                            <td className="py-2.5 px-4 font-mono-tech text-[11px] text-[var(--text-secondary)] whitespace-nowrap tabular-nums">
+                            <td className="py-2.5 px-4 font-mono-tech text-xs text-[var(--text-secondary)] whitespace-nowrap tabular-nums">
                               {new Date(log.createdAt).toLocaleString()}
                             </td>
                             <td className="py-2.5 px-3 font-mono-tech font-semibold text-[var(--accent-text)]">
@@ -3004,15 +3028,15 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
                                 {log.actorEmail}
                               </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
+                              <div className="text-xs text-[var(--text-secondary)]">
                                 {log.actorRole}
                               </div>
                             </td>
                             <td className="py-2.5 px-3">
-                              <div className="font-mono-tech font-bold text-[var(--text-primary)]">
+                              <div className="font-mono-tech font-semibold text-[var(--text-primary)]">
                                 {log.action}
                               </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
+                              <div className="text-xs text-[var(--text-secondary)]">
                                 {log.module}
                               </div>
                             </td>
@@ -3039,7 +3063,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             <div className="space-y-6">
               <div className="cmms-card p-5 space-y-4">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)] flex items-center gap-2">
                     <Megaphone className="w-4 h-4 text-[var(--accent-color)]" />
                     <span>Global Broadcast Banner System</span>
                   </h3>
@@ -3110,7 +3134,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     <button
                       type="submit"
                       disabled={publishingNotice}
-                      className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap min-h-[42px] cursor-pointer"
+                      className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold whitespace-nowrap min-h-[42px] cursor-pointer"
                     >
                       {publishingNotice ? 'Broadcasting...' : 'Publish Banner'}
                     </button>
@@ -3118,7 +3142,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 </form>
 
                 <div className="pt-3 border-t border-[var(--border-color)] space-y-2">
-                  <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <div className="text-xs font-semibold text-[var(--text-secondary)]">
                     Configured Broadcast Banners ({overview.announcements.length})
                   </div>
                   {overview.announcements.length === 0 ? (
@@ -3138,9 +3162,9 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                         }`}
                       >
                         <div className="space-y-0.5 min-w-0">
-                          <div className="font-bold flex flex-wrap items-center gap-2">
+                          <div className="font-semibold flex flex-wrap items-center gap-2">
                             <span>{item.title}</span>
-                            <span className="font-mono-tech text-[11px] opacity-85">
+                            <span className="font-mono-tech text-xs opacity-85">
                               Target: {item.targetCompanyCode} &middot;{' '}
                               {item.active ? 'LIVE' : 'PAUSED'}
                             </span>
@@ -3171,7 +3195,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
               <div className="cmms-card overflow-hidden">
                 <div className="px-5 py-4 border-b border-[var(--border-color)]">
-                  <h3 className="text-sm font-bold text-[var(--text-heading)] flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[var(--text-heading)] flex items-center gap-2">
                     <MessageSquarePlus className="w-4 h-4 text-emerald-500" />
                     <span>
                       Cross-Company Update &amp; Feature Requests ({overview.updateRequests.length})
@@ -3206,7 +3230,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 {req.requestCode} &middot; {req.companyName} ({req.companyCode})
                                 &middot; {req.targetModule}
                               </div>
-                              <h4 className="text-sm font-bold text-[var(--text-heading)] mt-0.5">
+                              <h4 className="text-sm font-semibold text-[var(--text-heading)] mt-0.5">
                                 {req.title}
                               </h4>
                               <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
@@ -3226,7 +3250,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             </StatusBadge>
                           </div>
 
-                          <div className="text-[11px] font-mono-tech text-[var(--text-muted)]">
+                          <div className="text-xs font-mono-tech text-[var(--text-muted)]">
                             Submitted by: {req.senderName} ({req.senderEmail} &middot; {req.senderRole})
                             on {new Date(req.createdAt).toLocaleString()}
                           </div>
@@ -3270,7 +3294,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                                 });
                                 await fetchOverview();
                               }}
-                              className="py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+                              className="py-2 px-3 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
                             >
                               Save Decision
                             </button>
@@ -3306,7 +3330,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               type="button"
               disabled={sendingEmailBroadcast}
               onClick={handleConfirmAndSendMassEmail}
-              className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-bold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+              className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               <span>
@@ -3333,7 +3357,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           </div>
 
           <div>
-            <div className="text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+            <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1">
               Subject
             </div>
             <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold text-[var(--text-primary)]">
@@ -3342,10 +3366,10 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           </div>
 
           <div>
-            <div className="text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+            <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1">
               BCC Recipient List ({finalRecipientEmails.length})
             </div>
-            <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-[11px] text-[var(--text-secondary)] max-h-28 overflow-y-auto break-all">
+            <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-mono-tech text-xs text-[var(--text-secondary)] max-h-28 overflow-y-auto break-all">
               {finalRecipientEmails.join(', ')}
             </div>
           </div>
@@ -3372,7 +3396,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               type="submit"
               form="super-admin-edit-user-form"
               disabled={savingUser}
-              className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+              className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
             >
               {savingUser ? 'Saving...' : 'Save Changes'}
             </button>
@@ -3478,7 +3502,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               type="submit"
               form="super-admin-edit-sub-form"
               disabled={savingSub}
-              className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+              className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
             >
               {savingSub ? 'Saving...' : 'Save Subscription & Quotas'}
             </button>
@@ -3514,8 +3538,8 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                           : 'bg-[var(--bg-primary)] border-[var(--border-color)] text-[var(--text-secondary)]'
                       }`}
                     >
-                      <div className="font-bold text-[var(--text-heading)]">{tier}</div>
-                      <div className="text-[10px] font-mono-tech mt-0.5">
+                      <div className="font-semibold text-[var(--text-heading)]">{tier}</div>
+                      <div className="text-xs font-mono-tech mt-0.5">
                         {preset.maxMachines} Mach &middot; {preset.maxUsers} Users
                       </div>
                     </button>
@@ -3648,7 +3672,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   setInspectTarget(null);
                   onSelectCompanyWorkspace(code, name);
                 }}
-                className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+                className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
               >
                 Enter Full Workspace &rarr;
               </button>
@@ -3666,38 +3690,38 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-tech tabular-nums">
                 <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
                   <div className="text-[var(--text-secondary)]">Users</div>
-                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                  <div className="text-lg font-semibold text-[var(--text-heading)]">
                     {inspectTarget.data.users.length}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
                   <div className="text-[var(--text-secondary)]">Machines</div>
-                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                  <div className="text-lg font-semibold text-[var(--text-heading)]">
                     {inspectTarget.data.machines.length}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
                   <div className="text-[var(--text-secondary)]">Breakdowns</div>
-                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                  <div className="text-lg font-semibold text-[var(--text-heading)]">
                     {inspectTarget.data.breakdownLogs.length}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)]">
                   <div className="text-[var(--text-secondary)]">Spare Parts</div>
-                  <div className="text-lg font-bold text-[var(--text-heading)]">
+                  <div className="text-lg font-semibold text-[var(--text-heading)]">
                     {inspectTarget.data.spareParts.length}
                   </div>
                 </div>
               </div>
 
               <div>
-                <div className="font-bold text-[var(--text-heading)] mb-1.5">
+                <div className="font-semibold text-[var(--text-heading)] mb-1.5">
                   Registered Users ({inspectTarget.data.users.length})
                 </div>
                 <div className="border border-[var(--border-color)] rounded-xl overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[var(--bg-secondary)] text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                      <tr className="bg-[var(--bg-secondary)] text-xs font-mono-tech text-[var(--text-secondary)]">
                         <th className="py-2 px-3">Email</th>
                         <th className="py-2 px-3">Role</th>
                         <th className="py-2 px-3">Shift</th>
@@ -3717,7 +3741,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               </div>
 
               <div>
-                <div className="font-bold text-[var(--text-heading)] mb-1.5">
+                <div className="font-semibold text-[var(--text-heading)] mb-1.5">
                   Machines &amp; Fleet Status ({inspectTarget.data.machines.length})
                 </div>
                 {inspectTarget.data.machines.length === 0 ? (
@@ -3728,7 +3752,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                   <div className="border border-[var(--border-color)] rounded-xl overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-[var(--bg-secondary)] text-[11px] font-mono-tech text-[var(--text-secondary)]">
+                        <tr className="bg-[var(--bg-secondary)] text-xs font-mono-tech text-[var(--text-secondary)]">
                           <th className="py-2 px-3">Code</th>
                           <th className="py-2 px-3">Machine Name</th>
                           <th className="py-2 px-3">Status</th>

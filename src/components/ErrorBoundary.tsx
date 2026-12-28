@@ -43,7 +43,7 @@ export class ErrorBoundary extends React.Component<
           <div className="max-w-lg w-full cmms-card p-6 space-y-4">
             <div className="flex items-center gap-2.5 text-red-600 dark:text-red-400">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h2 className="text-base font-bold">Application / Firestore Error</h2>
+              <h2 className="text-base font-semibold">Application / Firestore Error</h2>
             </div>
             <p className="text-xs font-mono-tech text-[var(--text-secondary)] break-words bg-[var(--bg-secondary)] p-3.5 rounded-lg border border-[var(--border-color)]">
               {parsedMessage}
@@ -52,7 +52,7 @@ export class ErrorBoundary extends React.Component<
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Reload Application</span>

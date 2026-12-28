@@ -1,15 +1,27 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   CUSTOM_ROLE_SENTINEL,
-  ONBOARDING_ROLES,
-  ONBOARDING_SHIFTS,
   OnboardingRole,
   OnboardingShift,
-  PresetPlantRole,
+  ONBOARDING_SHIFTS,
+  PLANT_ROLES,
   UpdateRequestItem,
+  isAdminRoleName,
+  mergeAvailableRoles,
 } from '../types.ts';
 import { CompanyLookupMatch } from '../lib/firestoreStore.ts';
 import { AppLanguage, ONBOARDING_COPY } from '../lib/onboardingI18n.ts';
+
+export interface ActiveInviteContext {
+  scope?: 'section' | 'company';
+  companyCode: string;
+  companyName?: string;
+  sectionId: number;
+  sectionCode?: string;
+  sectionName?: string;
+  defaultRole?: string;
+  token: string;
+}
 
 interface OnboardingScreenProps {
   language: AppLanguage;
@@ -18,6 +30,7 @@ interface OnboardingScreenProps {
   onChangeCompanyCode: (value: string) => void;
   role: OnboardingRole;
   onChangeRole: (value: OnboardingRole) => void;
+  availableRoles?: string[];
   shift: OnboardingShift;
   onChangeShift: (value: OnboardingShift) => void;
   submitting: boolean;
@@ -26,6 +39,10 @@ interface OnboardingScreenProps {
   roleError?: string | null;
   onClearErrors: () => void;
   onSubmitGoogle: () => void;
+  onEnterDemoFacility: () => void;
+  inviteContext?: ActiveInviteContext | null;
+  inviteLinkError?: string | null;
+  onClearInvite?: () => void;
   // Help & Code Recovery modal callbacks
   forgotCompanyName: string;
   onChangeForgotCompanyName: (val: string) => void;
@@ -52,6 +69,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   onChangeCompanyCode,
   role,
   onChangeRole,
+  availableRoles,
   shift,
   onChangeShift,
   submitting,
@@ -60,6 +78,10 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   roleError,
   onClearErrors,
   onSubmitGoogle,
+  onEnterDemoFacility,
+  inviteContext,
+  inviteLinkError,
+  onClearInvite,
   forgotCompanyName,
   onChangeForgotCompanyName,
   forgotNote,
@@ -77,7 +99,16 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const copy = ONBOARDING_COPY[language];
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<'recovery' | 'guide'>('recovery');
-  const isPresetRole = (ONBOARDING_ROLES as readonly string[]).includes(role);
+  const isCompanyInvite = inviteContext?.scope === 'company';
+  const mergedRoles = mergeAvailableRoles(
+    availableRoles || (PLANT_ROLES as readonly string[]),
+    inviteContext?.defaultRole ? [inviteContext.defaultRole] : []
+  );
+  const displayedRoles =
+    inviteContext && !isCompanyInvite
+      ? mergedRoles.filter((r) => !isAdminRoleName(r))
+      : mergedRoles;
+  const isPresetRole = displayedRoles.some((r) => r === role);
   const [customRoleMode, setCustomRoleMode] = useState<boolean>(
     () => !isPresetRole && role !== ''
   );
@@ -148,7 +179,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       >
         <div className="max-w-md space-y-6">
           <div
-            className="font-bold tracking-tight"
+            className="font-semibold tracking-tight"
             style={{
               fontFamily: 'var(--font-heading)',
               fontSize: 'var(--text-h1)',
@@ -169,6 +200,32 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           >
             {copy.socialProof}
           </p>
+
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={onEnterDemoFacility}
+              className={`inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-[6px] border font-medium transition-colors cursor-pointer hover:bg-[var(--surface-elevated)] ${FOCUS_RING_CLASS}`}
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--accent)',
+                fontSize: 'var(--text-sm)',
+              }}
+            >
+              <span>{copy.viewDemoFacility}</span>
+              <span aria-hidden="true">-&gt;</span>
+            </button>
+            <p
+              className="mt-1.5"
+              style={{
+                fontSize: 'var(--text-label)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              {copy.viewDemoHelper}
+            </p>
+          </div>
         </div>
       </aside>
 
@@ -246,7 +303,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               <header className="mb-6 space-y-2">
                 <h1
                   id="maintex-onboarding-heading"
-                  className="font-bold tracking-tight"
+                  className="font-semibold tracking-tight"
                   style={{
                     fontFamily: 'var(--font-heading)',
                     fontSize: 'var(--text-h2)',
@@ -275,6 +332,120 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 }}
                 className="space-y-5"
               >
+                {inviteLinkError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-[6px] border space-y-2.5"
+                    style={{
+                      backgroundColor: 'var(--surface-elevated)',
+                      borderColor: 'var(--critical)',
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className="font-semibold text-xs"
+                        style={{ color: 'var(--critical)' }}
+                      >
+                        Invalid or Blocked Invite Link
+                      </span>
+                    </div>
+                    <p
+                      className="text-xs font-medium leading-relaxed"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      {inviteLinkError}
+                    </p>
+                    {onClearInvite && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClearErrors();
+                          onClearInvite();
+                        }}
+                        className={`px-3 py-2 rounded-[6px] border text-xs font-semibold cursor-pointer ${FOCUS_RING_CLASS}`}
+                        style={{
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--critical)',
+                          color: 'var(--critical)',
+                        }}
+                      >
+                        Clear / Exit Invite Link
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {inviteContext && !inviteLinkError && (
+                  <div
+                    className="p-3.5 rounded-[6px] border space-y-1.5"
+                    style={{
+                      backgroundColor: 'var(--surface-elevated)',
+                      borderColor: 'var(--accent)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="font-semibold text-xs"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        {isCompanyInvite ? copy.companyInviteBannerTitle : copy.inviteBannerTitle}
+                      </span>
+                      {onClearInvite && (
+                        <button
+                          type="button"
+                          onClick={onClearInvite}
+                          className="text-xs font-medium underline underline-offset-2 cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {copy.inviteLeaveLink}
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className="text-sm font-semibold"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      {inviteContext.companyName || inviteContext.companyCode}
+                    </div>
+                    {isCompanyInvite ? (
+                      <div className="space-y-0.5 text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                        <div>
+                          {copy.companyInviteScopeLabel}:{' '}
+                          <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                            {copy.companyInviteScopeValue}
+                          </span>
+                        </div>
+                        <div>
+                          {copy.companyInviteRoleLabel}:{' '}
+                          <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                            {inviteContext.defaultRole
+                              ? copy.roles[inviteContext.defaultRole] || inviteContext.defaultRole
+                              : language === 'bn'
+                              ? 'গুগল সাইন-ইনের পর নির্ধারিত হবে'
+                              : 'Applied automatically after Google sign-in'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className="text-xs font-medium"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {copy.inviteBannerSectionLabel}:{' '}
+                        <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                          {inviteContext.sectionName || `Section #${inviteContext.sectionId}`}
+                        </span>
+                      </div>
+                    )}
+                    <p
+                      className="text-xs"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {isCompanyInvite ? copy.companyInviteLockedNote : copy.inviteBannerLockedNote}
+                    </p>
+                  </div>
+                )}
+
                 {/* Field 1: Company code (optional) */}
                 <div>
                   <div className="flex items-baseline justify-between gap-2 mb-2">
@@ -294,24 +465,28 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                         color: 'var(--text-muted)',
                       }}
                     >
-                      {copy.companyCodeOptional}
+                      {inviteContext ? 'Locked by invite' : copy.companyCodeOptional}
                     </span>
                   </div>
                   <input
                     id={companyCodeId}
                     type="text"
                     autoComplete="organization"
-                    value={companyCode}
+                    readOnly={Boolean(inviteContext)}
+                    value={inviteContext ? inviteContext.companyCode : companyCode}
                     onChange={(e) => {
+                      if (inviteContext) return;
                       onChangeCompanyCode(e.target.value);
                       onClearErrors();
                     }}
                     placeholder={copy.companyCodePlaceholder}
                     aria-describedby={describedByIds}
                     aria-invalid={Boolean(companyCodeError)}
-                    className={`mono w-full min-h-[44px] px-3 rounded-[6px] border transition-colors ${FOCUS_RING_CLASS}`}
+                    className={`mono w-full min-h-[44px] px-3 rounded-[6px] border transition-colors ${
+                      inviteContext ? 'opacity-80 cursor-not-allowed' : ''
+                    } ${FOCUS_RING_CLASS}`}
                     style={{
-                      backgroundColor: 'var(--surface)',
+                      backgroundColor: inviteContext ? 'var(--surface-elevated)' : 'var(--surface)',
                       borderColor: companyCodeError ? 'var(--critical)' : 'var(--border)',
                       color: 'var(--text)',
                       fontSize: 'var(--text-sm)',
@@ -325,7 +500,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                       color: 'var(--text-muted)',
                     }}
                   >
-                    {copy.companyCodeHelper}
+                    {inviteContext
+                      ? isCompanyInvite
+                        ? copy.companyInviteLockedNote
+                        : copy.inviteBannerLockedNote
+                      : copy.companyCodeHelper}
                   </p>
                   {companyCodeError && (
                     <p
@@ -346,45 +525,79 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label
-                        htmlFor={roleSelectId}
-                        className="block font-semibold mb-2"
-                        style={{
-                          fontSize: 'var(--text-label)',
-                          color: 'var(--text)',
-                        }}
-                      >
-                        {copy.roleLabel}
-                      </label>
-                      <select
-                        id={roleSelectId}
-                        value={customRoleMode || !isPresetRole ? CUSTOM_ROLE_SENTINEL : role}
-                        onChange={(e) => {
-                          const picked = e.target.value;
-                          if (picked === CUSTOM_ROLE_SENTINEL) {
-                            setCustomRoleMode(true);
-                            onChangeRole(isPresetRole ? '' : role);
-                          } else {
-                            setCustomRoleMode(false);
-                            onChangeRole(picked);
+                      <div className="flex items-baseline justify-between gap-2 mb-2">
+                        <label
+                          htmlFor={roleSelectId}
+                          className="block font-semibold"
+                          style={{
+                            fontSize: 'var(--text-label)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          {copy.roleLabel}
+                        </label>
+                        {isCompanyInvite && (
+                          <span
+                            style={{
+                              fontSize: 'var(--text-label)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            Locked by invite
+                          </span>
+                        )}
+                      </div>
+                      {isCompanyInvite ? (
+                        <input
+                          id={roleSelectId}
+                          type="text"
+                          readOnly
+                          value={
+                            inviteContext?.defaultRole
+                              ? copy.roles[inviteContext.defaultRole] || inviteContext.defaultRole
+                              : language === 'bn'
+                              ? 'ইনভাইট লিংক থেকে নির্ধারিত'
+                              : 'Set by invitation link'
                           }
-                          onClearErrors();
-                        }}
-                        className={`w-full min-h-[44px] px-3 rounded-[6px] border transition-colors cursor-pointer ${FOCUS_RING_CLASS}`}
-                        style={{
-                          backgroundColor: 'var(--surface)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--text)',
-                          fontSize: 'var(--text-sm)',
-                        }}
-                      >
-                        {ONBOARDING_ROLES.map((roleOpt: PresetPlantRole) => (
-                          <option key={roleOpt} value={roleOpt}>
-                            {copy.roles[roleOpt]}
-                          </option>
-                        ))}
-                        <option value={CUSTOM_ROLE_SENTINEL}>{copy.customRoleOption}</option>
-                      </select>
+                          className={`w-full min-h-[44px] px-3 rounded-[6px] border opacity-80 cursor-not-allowed ${FOCUS_RING_CLASS}`}
+                          style={{
+                            backgroundColor: 'var(--surface-elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                            fontSize: 'var(--text-sm)',
+                          }}
+                        />
+                      ) : (
+                        <select
+                          id={roleSelectId}
+                          value={customRoleMode || !isPresetRole ? CUSTOM_ROLE_SENTINEL : role}
+                          onChange={(e) => {
+                            const picked = e.target.value;
+                            if (picked === CUSTOM_ROLE_SENTINEL) {
+                              setCustomRoleMode(true);
+                              onChangeRole(isPresetRole ? '' : role);
+                            } else {
+                              setCustomRoleMode(false);
+                              onChangeRole(picked);
+                            }
+                            onClearErrors();
+                          }}
+                          className={`w-full min-h-[44px] px-3 rounded-[6px] border transition-colors cursor-pointer ${FOCUS_RING_CLASS}`}
+                          style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                            fontSize: 'var(--text-sm)',
+                          }}
+                        >
+                          {displayedRoles.map((roleOpt) => (
+                            <option key={roleOpt} value={roleOpt}>
+                              {copy.roles[roleOpt] || roleOpt}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_ROLE_SENTINEL}>{copy.customRoleOption}</option>
+                        </select>
+                      )}
                     </div>
 
                     <div>
@@ -422,7 +635,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     </div>
                   </div>
 
-                  {(customRoleMode || !isPresetRole) && (
+                  {!isCompanyInvite && (customRoleMode || !isPresetRole) && (
                     <div>
                       <label
                         htmlFor={customRoleInputId}
@@ -490,8 +703,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 <div className="pt-1">
                   <button
                     type="submit"
-                    disabled={submitting}
-                    className={`w-full min-h-[44px] px-4 rounded-[6px] font-semibold flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${FOCUS_RING_CLASS}`}
+                    disabled={submitting || Boolean(inviteLinkError)}
+                    className={`w-full min-h-[56px] px-4 rounded-[6px] font-semibold flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${FOCUS_RING_CLASS}`}
                     style={{
                       backgroundColor: 'var(--accent)',
                       color: '#FFFFFF',
@@ -588,7 +801,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             >
               <h2
                 id={modalTitleId}
-                className="font-bold"
+                className="font-semibold"
                 style={{
                   fontFamily: 'var(--font-heading)',
                   fontSize: '20px',
@@ -761,7 +974,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                           {copy.helpModal.companyFoundTitle}
                         </div>
                         <div
-                          className="font-bold mt-0.5"
+                          className="font-semibold mt-0.5"
                           style={{
                             fontSize: 'var(--text-base)',
                             color: 'var(--text)',

@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   BarChart3,
   Bell,
+  BellOff,
   Building2,
   Camera,
+  CheckCheck,
   ChevronDown,
   CloudUpload,
   Cpu,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -18,17 +21,30 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
+  Settings2,
   Sun,
   UserPlus,
+  Wrench,
   X,
+  Zap,
 } from 'lucide-react';
-import { AuthProvider, formatCompanyCode, useAuth } from './context/AuthContext.tsx';
 import {
+  isAlertCleared,
+  loadClearedAlertsFromStorage,
+  saveClearedAlertsToStorage,
+} from './lib/alertsManager.ts';
+import { AuthProvider, formatCompanyCode, useAuth } from './context/AuthContext.tsx';
+import { LocalFirstSyncProvider } from './context/LocalFirstSyncContext.tsx';
+import {
+  AssetQuickAddType,
   CUSTOM_ROLE_SENTINEL,
   CompanyDirectoryItem,
+  CompanyInvite,
   NavSectionId,
   ONBOARDING_SHIFTS,
   OnboardingRole,
@@ -37,51 +53,123 @@ import {
   PLANT_SHIFTS,
   PlantStateData,
   SUPER_ADMIN_EMAILS,
+  Section,
+  SectionInvite,
   UpdateRequestItem,
+  applyMachineRunningHourDelta,
+  commitMachineAndLinkedSessionHours,
+  computeComponentLifetimeStatus,
   computeRunningHourPmStatus,
+  computeSparePartLifetimeStatus,
+  getEffectiveComponentRunningHours,
   getEffectiveMachineRunningHours,
+  getEffectiveSparePartRunningHours,
+  getSparePartParentMachineId,
+  isAdminRoleName,
+  isMemberSectionScoped,
+  mergeAvailableRoles,
+  moveOrderedSubset,
+  moveSparePartOrdered,
   normalizeShiftLabel,
+  scopePlantStateToUserSections,
   toOnboardingShiftCode,
 } from './types.ts';
 import { DashboardScreen } from './components/DashboardScreen.tsx';
-import { AssetFolderSelection, AssetsScreen } from './components/AssetsScreen.tsx';
-import { AlertsScreen } from './components/AlertsScreen.tsx';
-import { StoreScreen } from './components/StoreScreen.tsx';
-import { ProcurementScreen } from './components/ProcurementScreen.tsx';
+import type { AssetFolderSelection } from './components/AssetsScreen.tsx';
+import { findSimilarCompanies } from './lib/companySimilarity.ts';
+
+const AssetsScreen = React.lazy(() =>
+  import('./components/AssetsScreen.tsx').then((m) => ({ default: m.AssetsScreen }))
+);
+const ActivityLogScreen = React.lazy(() =>
+  import('./components/ManagementScreens.tsx').then((m) => ({ default: m.ActivityLogScreen }))
+);
+const DocumentsScreen = React.lazy(() =>
+  import('./components/ManagementScreens.tsx').then((m) => ({ default: m.DocumentsScreen }))
+);
+const ReportsScreen = React.lazy(() =>
+  import('./components/ManagementScreens.tsx').then((m) => ({ default: m.ReportsScreen }))
+);
+const UsersScreen = React.lazy(() =>
+  import('./components/ManagementScreens.tsx').then((m) => ({ default: m.UsersScreen }))
+);
+const CompanyScreenshotModal = React.lazy(() =>
+  import('./components/CompanyPortalScreens.tsx').then((m) => ({
+    default: m.CompanyScreenshotModal,
+  }))
+);
+const UpdateRequestsScreen = React.lazy(() =>
+  import('./components/CompanyPortalScreens.tsx').then((m) => ({
+    default: m.UpdateRequestsScreen,
+  }))
+);
+const AlertsScreen = React.lazy(() =>
+  import('./components/AlertsScreen.tsx').then((m) => ({ default: m.AlertsScreen }))
+);
+const StoreScreen = React.lazy(() =>
+  import('./components/StoreScreen.tsx').then((m) => ({ default: m.StoreScreen }))
+);
+const ProcurementScreen = React.lazy(() =>
+  import('./components/ProcurementScreen.tsx').then((m) => ({ default: m.ProcurementScreen }))
+);
+const InstructionsBookScreen = React.lazy(() =>
+  import('./components/InstructionsBookScreen.tsx').then((m) => ({
+    default: m.InstructionsBookScreen,
+  }))
+);
+const SuperAdminPanel = React.lazy(() =>
+  import('./components/SuperAdminPanel.tsx').then((m) => ({ default: m.SuperAdminPanel }))
+);
+const EnergyReportsScreen = React.lazy(() =>
+  import('./components/EnergyReportsScreen.tsx').then((m) => ({
+    default: m.EnergyReportsScreen,
+  }))
+);
+import { ActiveInviteContext, OnboardingScreen } from './components/OnboardingScreen.tsx';
 import {
-  ActivityLogScreen,
-  DocumentsScreen,
-  ReportsScreen,
-  UsersScreen,
-} from './components/ManagementScreens.tsx';
-import { InstructionsBookScreen } from './components/InstructionsBookScreen.tsx';
-import {
-  CompanyScreenshotModal,
-  UpdateRequestsScreen,
-  findSimilarCompanies,
-} from './components/CompanyPortalScreens.tsx';
-import { SuperAdminPanel } from './components/SuperAdminPanel.tsx';
-import { OnboardingScreen } from './components/OnboardingScreen.tsx';
-import {
+  BreadcrumbBar,
+  BreadcrumbSegment,
   ModalShell,
+  SkeletonDashboard,
   StatusBadge,
+  ToastNotice,
+  ToastStack,
 } from './components/ui/CmmsPrimitives.tsx';
 import {
+  buildDemoPowerPlantState,
   buildLocalCompaniesDirectory,
   buildSeedPlantState,
   isRetiredOrDeletedCompany,
+  loadLocalPlantState,
   saveLocalPlantState,
 } from './lib/clientFallbackStore.ts';
-import { auth, formatFirestoreErrorForUi } from './lib/firebase.ts';
+import { copyTextToClipboard } from './lib/clipboard.ts';
+import {
+  auth,
+  formatFirestoreErrorForUi,
+  isOfflineOrUnavailableError,
+  retryFirestoreNetwork,
+  testFirestoreConnection,
+} from './lib/firebase.ts';
 import {
   CompanyLookupMatch,
+  buildCompanyInviteUrl,
+  buildSectionInviteUrl,
+  createCompanyInviteInFirestore,
+  createSectionInviteInFirestore,
   deleteCompanyFromFirestore,
+  fetchCompanyInvitesFromFirestore,
   fetchMyForgotCodeRequestsFromFirestore,
+  fetchSectionInvitesFromFirestore,
   isFirestoreReadyForAuth,
   isValidCompanyCodeForDoc,
   loadPlantStateFromFirestore,
+  lookupCompanyInviteInFirestore,
+  lookupSectionInviteInFirestore,
   lookupValidCompanyInFirestore,
   mutatePlantWorkspaceInFirestore,
+  revokeCompanyInviteInFirestore,
+  revokeSectionInviteInFirestore,
   submitForgotCompanyCodeRequestInFirestore,
   subscribeToPlantWorkspace,
 } from './lib/firestoreStore.ts';
@@ -124,6 +212,7 @@ const SIDEBAR_ITEMS: {
 }[] = [
   { id: 'dashboard', icon: LayoutDashboard },
   { id: 'assets', icon: Cpu },
+  { id: 'energy', icon: Zap },
   { id: 'store', icon: Package },
   { id: 'alerts', icon: Bell },
   { id: 'reports', icon: BarChart3 },
@@ -146,6 +235,30 @@ function markScreenshotTakenForCompany(companyCode: string) {
   } catch {
     // ignore
   }
+}
+
+let pendingCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSaveLocalPlantState(data: PlantStateData, companyCode: string) {
+  if (!companyCode) return;
+  if (pendingCacheSaveTimer) clearTimeout(pendingCacheSaveTimer);
+  pendingCacheSaveTimer = setTimeout(() => {
+    pendingCacheSaveTimer = null;
+    const run = () => saveLocalPlantState(data, companyCode);
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(run);
+    } else {
+      run();
+    }
+  }, 350);
+}
+
+function hasUsablePlantCache(data: PlantStateData): boolean {
+  return (
+    data.departments.length > 0 ||
+    data.sections.length > 0 ||
+    data.machines.length > 0 ||
+    data.users.length > 0
+  );
 }
 
 interface GlobalSearchResult {
@@ -174,20 +287,136 @@ function FactoryMaintenanceShell() {
     authedFetch,
   } = useAuth();
 
-  const [activeNav, setActiveNav] = useState<NavSectionId>('dashboard');
-  const [assetFocus, setAssetFocus] = useState<AssetFolderSelection | null>(null);
+  const [activeNav, setActiveNav] = useState<NavSectionId>(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname.toLowerCase();
+      if (path.startsWith('/machines/') || path.startsWith('/assets')) return 'assets';
+      if (path.startsWith('/energy')) return 'energy';
+      if (path.startsWith('/spare-parts') || path.startsWith('/store')) return 'store';
+      if (path.startsWith('/alerts')) return 'alerts';
+      if (path.startsWith('/reports')) return 'reports';
+      if (path.startsWith('/settings')) return 'settings';
+    }
+    return 'dashboard';
+  });
+  const [assetFocus, setAssetFocus] = useState<AssetFolderSelection | null>(() => {
+    if (typeof window !== 'undefined') {
+      const m = window.location.pathname.match(/^\/machines\/(\d+)/i);
+      if (m) {
+        const machineId = Number(m[1]);
+        if (Number.isFinite(machineId) && machineId > 0) {
+          return { machineId, machineSubTab: 'components', viewMode: 'folders' };
+        }
+      }
+    }
+    return null;
+  });
+  const [pendingAssetFocus, setPendingAssetFocus] = useState<AssetFolderSelection | null>(() => {
+    if (typeof window !== 'undefined') {
+      const m = window.location.pathname.match(/^\/machines\/(\d+)/i);
+      if (m) {
+        const machineId = Number(m[1]);
+        if (Number.isFinite(machineId) && machineId > 0) {
+          return { machineId, machineSubTab: 'components', viewMode: 'folders' };
+        }
+      }
+    }
+    return null;
+  });
+
+  const handleAssetFocusChange = useCallback((next: AssetFolderSelection) => {
+    setAssetFocus((prev) => {
+      if (
+        prev &&
+        prev.sectionId === next.sectionId &&
+        prev.machineId === next.machineId &&
+        prev.componentId === next.componentId &&
+        prev.sparePartId === next.sparePartId &&
+        prev.machineSubTab === next.machineSubTab &&
+        prev.viewMode === next.viewMode
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearPendingAssetFocus = useCallback(() => {
+    setPendingAssetFocus(null);
+  }, []);
+
+  const navigateAssetFocus = useCallback((next: AssetFolderSelection | null) => {
+    setAssetFocus(next);
+    setPendingAssetFocus(next);
+  }, []);
+
+  // Lightweight navigation history stack & active sub-view back handler for universal Back button
+  const navHistoryRef = useRef<NavSectionId[]>([]);
+  const prevNavRef = useRef<NavSectionId>(activeNav);
+  const navigatingBackRef = useRef(false);
+  const activeScreenBackRef = useRef<(() => boolean) | null>(null);
+
+  const handleRegisterScreenBack = useCallback((handler: (() => boolean) | null) => {
+    activeScreenBackRef.current = handler;
+  }, []);
+
+  useEffect(() => {
+    if (prevNavRef.current !== activeNav) {
+      if (navigatingBackRef.current) {
+        navigatingBackRef.current = false;
+      } else {
+        const history = navHistoryRef.current;
+        if (history[history.length - 1] !== prevNavRef.current) {
+          history.push(prevNavRef.current);
+          if (history.length > 25) history.shift();
+        }
+      }
+      prevNavRef.current = activeNav;
+    }
+  }, [activeNav]);
+
+  const handleGoBack = useCallback(() => {
+    if (activeScreenBackRef.current && activeScreenBackRef.current()) {
+      return;
+    }
+    const prev = navHistoryRef.current.pop();
+    if (prev && prev !== activeNav) {
+      navigatingBackRef.current = true;
+      setActiveNav(prev);
+      return;
+    }
+    if (activeNav !== 'dashboard') {
+      navigatingBackRef.current = true;
+      navigateAssetFocus(null);
+      setActiveNav('dashboard');
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [activeNav, navigateAssetFocus]);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(() => new Date());
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  const pushToast = useCallback((tone: ToastNotice['tone'], message: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const saved = localStorage.getItem('cmms_ui_theme_v1');
       if (saved === 'light' || saved === 'dark') return saved;
     } catch {
       // ignore
-    }
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-color-scheme: light)').matches
-    ) {
-      return 'light';
     }
     return 'dark';
   });
@@ -197,6 +426,10 @@ function FactoryMaintenanceShell() {
     root.setAttribute('data-theme', theme);
     root.classList.remove('light', 'dark');
     root.classList.add(theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#F4F5F7' : '#111317');
+    }
     try {
       localStorage.setItem('cmms_ui_theme_v1', theme);
     } catch {
@@ -230,6 +463,7 @@ function FactoryMaintenanceShell() {
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const alertsBellRef = useRef<HTMLDivElement>(null);
+  const lastLoadedCompanyCodeRef = useRef<string>('');
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -277,10 +511,83 @@ function FactoryMaintenanceShell() {
   useEffect(() => {
     document.documentElement.lang = language;
     persistLanguage(language);
+    if (language === 'bn' && typeof document !== 'undefined') {
+      const id = 'maintex-bn-font';
+      if (!document.getElementById(id)) {
+        const link = document.createElement('link');
+        link.id = id;
+        link.rel = 'stylesheet';
+        link.href =
+          'https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap';
+        document.head.appendChild(link);
+      }
+    }
   }, [language]);
 
-  // Streamlined 3-field Onboarding state
-  const [onboardingCompanyCode, setOnboardingCompanyCode] = useState('');
+  // Streamlined 3-field Onboarding state (plus section invite URL detection & validation)
+  const [inviteLinkError, setInviteLinkError] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const hasAnyInviteParam =
+        sp.has('invite') || sp.has('token') || sp.has('sec') || sp.has('scope');
+      if (!hasAnyInviteParam) return null;
+      const rawInvite = (sp.get('invite') || '').trim();
+      const rawToken = (sp.get('token') || '').trim();
+      const rawScope = (sp.get('scope') || '').trim().toLowerCase();
+      const code = rawInvite ? formatCompanyCode(rawInvite) : '';
+      const rawSecStr = (sp.get('sec') || '').trim();
+      const rawSecNum = rawSecStr ? Number(rawSecStr) : 0;
+      if (!rawInvite || !rawToken || !code || !isValidCompanyCodeForDoc(code)) {
+        return 'Invalid or incomplete invite link. Check that you copied the full URL, or clear this invite to sign in normally.';
+      }
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(rawToken)) {
+        return 'Invalid invite token in this link. Ask your Plant Admin or Department Head for a fresh invite link or clear this invite.';
+      }
+      if (rawScope !== 'company' && rawSecStr && (!Number.isFinite(rawSecNum) || rawSecNum <= 0)) {
+        return 'This invite link contains an invalid section ID. Clear this invite or ask your Plant Admin for a fresh link.';
+      }
+      return null;
+    } catch {
+      return 'Could not read the invite link. Clear this invite to sign in normally.';
+    }
+  });
+  const [inviteLookupPending, setInviteLookupPending] = useState(false);
+  const [inviteContext, setInviteContext] = useState<ActiveInviteContext | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const rawInvite = (sp.get('invite') || '').trim();
+      const rawToken = (sp.get('token') || '').trim();
+      const rawScope = (sp.get('scope') || '').trim().toLowerCase();
+      const rawSecStr = (sp.get('sec') || '').trim();
+      const rawSec = Number(rawSecStr || 0);
+      if (!rawInvite || !rawToken) return null;
+      const code = formatCompanyCode(rawInvite);
+      if (!code || !isValidCompanyCodeForDoc(code)) return null;
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(rawToken)) return null;
+      const isCompanyScope = rawScope === 'company' || rawToken.startsWith('co_');
+      if (!isCompanyScope && rawSecStr && (!Number.isFinite(rawSec) || rawSec <= 0)) return null;
+      return {
+        scope: isCompanyScope ? 'company' : 'section',
+        companyCode: code,
+        sectionId: !isCompanyScope && Number.isFinite(rawSec) && rawSec > 0 ? Math.floor(rawSec) : 0,
+        token: rawToken,
+      };
+    } catch {
+      return null;
+    }
+  });
+  const [onboardingCompanyCode, setOnboardingCompanyCode] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const rawInvite = (sp.get('invite') || '').trim();
+      return rawInvite ? formatCompanyCode(rawInvite) : '';
+    } catch {
+      return '';
+    }
+  });
   const [onboardingRole, setOnboardingRole] = useState<OnboardingRole>(() => {
     const saved = (workspaceProfile.selectedRole || '').trim();
     return saved && saved !== CUSTOM_ROLE_SENTINEL ? saved : PLANT_ROLES[0];
@@ -292,6 +599,204 @@ function FactoryMaintenanceShell() {
   const [onboardingInlineError, setOnboardingInlineError] = useState<string | null>(null);
   const [onboardingCompanyCodeError, setOnboardingCompanyCodeError] = useState<string | null>(null);
   const [onboardingRoleError, setOnboardingRoleError] = useState<string | null>(null);
+
+  // Section & company-wide invites & mobile hierarchy quick-add state
+  const [sectionInvites, setSectionInvites] = useState<SectionInvite[]>([]);
+  const [companyInvites, setCompanyInvites] = useState<CompanyInvite[]>([]);
+  const [quickAddRequest, setQuickAddRequest] = useState<{
+    seq: number;
+    type?: AssetQuickAddType;
+  } | null>(null);
+  const [isViewingReadOnlySection, setIsViewingReadOnlySection] = useState(false);
+  const [showMobileQuickAddModal, setShowMobileQuickAddModal] = useState(false);
+
+  const CUSTOM_ROLES_CACHE_PREFIX = 'cmms_company_custom_roles_v1_';
+  const loadCachedCustomRoles = useCallback((companyCode: string): string[] => {
+    const norm = formatCompanyCode(companyCode || '');
+    if (!norm || typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(`${CUSTOM_ROLES_CACHE_PREFIX}${norm}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  useEffect(() => {
+    const norm = formatCompanyCode(workspaceProfile.companyCode || '');
+    if (!norm || isDemoMode || typeof window === 'undefined') return;
+    if (!plantData.customRoles || plantData.customRoles.length === 0) return;
+    try {
+      localStorage.setItem(
+        `${CUSTOM_ROLES_CACHE_PREFIX}${norm}`,
+        JSON.stringify(plantData.customRoles)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [workspaceProfile.companyCode, plantData.customRoles, isDemoMode]);
+
+  const availableCompanyRoles = useMemo(
+    () =>
+      mergeAvailableRoles(
+        plantData.customRoles,
+        plantData.users.map((u) => u.role)
+      ),
+    [plantData.customRoles, plantData.users]
+  );
+
+  const onboardingAvailableRoles = useMemo(() => {
+    const code = formatCompanyCode(
+      onboardingCompanyCode || inviteContext?.companyCode || workspaceProfile.companyCode
+    );
+    const cached = loadCachedCustomRoles(code);
+    return mergeAvailableRoles(cached, inviteContext?.companyCode === code ? plantData.customRoles : undefined);
+  }, [
+    onboardingCompanyCode,
+    inviteContext?.companyCode,
+    workspaceProfile.companyCode,
+    plantData.customRoles,
+    loadCachedCustomRoles,
+  ]);
+
+  const clearInviteFromUrl = useCallback(() => {
+    setInviteContext(null);
+    setInviteLinkError(null);
+    setInviteLookupPending(false);
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('invite');
+      url.searchParams.delete('sec');
+      url.searchParams.delete('scope');
+      url.searchParams.delete('token');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!inviteContext?.companyCode || !inviteContext?.token) {
+      setInviteLookupPending(false);
+      return;
+    }
+    if (!user?.emailVerified) {
+      setInviteLookupPending(false);
+      return;
+    }
+    let cancelled = false;
+    setInviteLookupPending(true);
+    const isCompanyInviteLink =
+      inviteContext.scope === 'company' || inviteContext.token.startsWith('co_');
+
+    if (isCompanyInviteLink) {
+      void lookupCompanyInviteInFirestore(inviteContext.companyCode, inviteContext.token)
+        .then((found) => {
+          if (cancelled) return;
+          if (!found) {
+            setInviteLinkError(
+              'This company invite link does not exist or could not be found. Ask your Department Head or Plant Admin for a fresh link.'
+            );
+            return;
+          }
+          if (!found.active) {
+            setInviteLinkError(
+              'This company invite link has been revoked by a company admin. Request a new invite link or clear this invite to continue.'
+            );
+            return;
+          }
+          setInviteLinkError(null);
+          setInviteContext((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  scope: 'company',
+                  companyName: found.companyName,
+                  sectionId: 0,
+                  defaultRole: found.defaultRole,
+                }
+              : prev
+          );
+          if (found.defaultRole) {
+            setOnboardingRole(found.defaultRole);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setInviteLinkError(
+              'Could not verify this company invite link. Clear this invite or ask your Plant Admin for a fresh link.'
+            );
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setInviteLookupPending(false);
+        });
+    } else {
+      void lookupSectionInviteInFirestore(inviteContext.companyCode, inviteContext.token)
+        .then((found) => {
+          if (cancelled) return;
+          if (!found) {
+            setInviteLinkError(
+              'This section invite link does not exist or could not be found. Check with your Plant Admin or clear this invite to continue.'
+            );
+            return;
+          }
+          if (!found.active) {
+            setInviteLinkError(
+              'This section invite link has been revoked by the Plant Admin. Request a new invite link or clear this invite to continue.'
+            );
+            return;
+          }
+          if (inviteContext.sectionId > 0 && found.sectionId !== inviteContext.sectionId) {
+            setInviteLinkError(
+              'This invite link is mismatched (section ID does not match token). Clear this invite or ask your Plant Admin for a fresh link.'
+            );
+            return;
+          }
+          setInviteLinkError(null);
+          setInviteContext((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  scope: 'section',
+                  companyName: found.companyName,
+                  sectionId: found.sectionId || prev.sectionId,
+                  sectionCode: found.sectionCode,
+                  sectionName: found.sectionName,
+                  defaultRole: found.defaultRole,
+                }
+              : prev
+          );
+          if (found.defaultRole && !isAdminRoleName(found.defaultRole)) {
+            setOnboardingRole((curr) =>
+              isAdminRoleName(curr) || !curr ? found.defaultRole : curr
+            );
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setInviteLinkError(
+              'Could not verify this section invite link. Clear this invite or ask your Plant Admin for a fresh link.'
+            );
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setInviteLookupPending(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    inviteContext?.companyCode,
+    inviteContext?.token,
+    inviteContext?.scope,
+    inviteContext?.sectionId,
+    user?.emailVerified,
+  ]);
 
   // Forgot Company Code state (inside Help Modal)
   const [forgotCompanyName, setForgotCompanyName] = useState('');
@@ -313,16 +818,63 @@ function FactoryMaintenanceShell() {
   });
   const [modalShift, setModalShift] = useState(workspaceProfile.selectedShift || PLANT_SHIFTS[0]);
 
-  const initModalRole = useCallback((nextRole: string) => {
-    const clean = (nextRole || '').trim() || PLANT_ROLES[0];
-    setModalRole(clean);
-    setModalCustomRoleMode(!(PLANT_ROLES as readonly string[]).includes(clean));
-  }, []);
+  const initModalRole = useCallback(
+    (nextRole: string) => {
+      const clean = (nextRole || '').trim() || PLANT_ROLES[0];
+      setModalRole(clean);
+      setModalCustomRoleMode(!availableCompanyRoles.includes(clean));
+    },
+    [availableCompanyRoles]
+  );
 
   const isWebsiteSuperAdmin = Boolean(
     user?.email &&
       SUPER_ADMIN_EMAILS.some((e) => e.toLowerCase() === user.email!.toLowerCase())
   );
+
+  const derivedCurrentRole = isDemoMode
+    ? 'Plant Manager'
+    : plantData.currentUser?.role || workspaceProfile.selectedRole || PLANT_ROLES[0];
+  const isCompanyOwner = Boolean(
+    !isDemoMode && user?.uid && plantData.companyOwnerUid && user.uid === plantData.companyOwnerUid
+  );
+  const isCompanyAdmin = Boolean(
+    isDemoMode || isWebsiteSuperAdmin || isCompanyOwner || isAdminRoleName(derivedCurrentRole)
+  );
+  const isCurrentUserSectionScoped = useMemo(
+    () => !isDemoMode && isMemberSectionScoped(plantData.currentUser, isCompanyAdmin),
+    [isDemoMode, plantData.currentUser, isCompanyAdmin]
+  );
+  const sectionScopedPlantData = useMemo(
+    () => (isDemoMode ? plantData : scopePlantStateToUserSections(plantData, isCompanyAdmin)),
+    [isDemoMode, plantData, isCompanyAdmin]
+  );
+
+  useEffect(() => {
+    if (isDemoMode || !user?.emailVerified || !workspaceProfile.companyCode || !isCompanyAdmin) {
+      setSectionInvites((prev) => (prev.length === 0 ? prev : []));
+      setCompanyInvites((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    void fetchSectionInvitesFromFirestore(workspaceProfile.companyCode)
+      .then((list) => {
+        if (!cancelled) setSectionInvites(list);
+      })
+      .catch(() => {
+        if (!cancelled) setSectionInvites((prev) => (prev.length === 0 ? prev : []));
+      });
+    void fetchCompanyInvitesFromFirestore(workspaceProfile.companyCode)
+      .then((list) => {
+        if (!cancelled) setCompanyInvites(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCompanyInvites((prev) => (prev.length === 0 ? prev : []));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemoMode, user?.emailVerified, workspaceProfile.companyCode, isCompanyAdmin]);
 
   useEffect(() => {
     if (!isWebsiteSuperAdmin && activeNav === 'companies') {
@@ -330,34 +882,83 @@ function FactoryMaintenanceShell() {
     }
   }, [isWebsiteSuperAdmin, activeNav]);
 
-  const openSectionFolder = useCallback((sectionId: number) => {
-    setAssetFocus({ sectionId, machineId: null, componentId: null, viewMode: 'folders' });
-    setActiveNav('assets');
-    setMobileMenuOpen(false);
-  }, []);
-
-  const openMachineFolder = useCallback(
-    (machineId: number) => {
-      const m = plantData.machines.find((x) => x.id === machineId);
-      setAssetFocus({
-        sectionId: m?.sectionId || null,
-        machineId,
+  const openSectionFolder = useCallback(
+    (sectionId: number) => {
+      navigateAssetFocus({
+        sectionId,
+        machineId: null,
         componentId: null,
+        sparePartId: null,
         viewMode: 'folders',
       });
       setActiveNav('assets');
       setMobileMenuOpen(false);
     },
-    [plantData.machines]
+    [navigateAssetFocus]
   );
 
-  // Global Quick Search Results across the active workspace
+  const openMachineFolder = useCallback(
+    (machineId: number, componentId?: number | null, sparePartId?: number | null) => {
+      const m = plantData.machines.find((x) => x.id === machineId);
+      navigateAssetFocus({
+        sectionId: m?.sectionId || null,
+        machineId,
+        componentId: componentId || null,
+        sparePartId: sparePartId || null,
+        machineSubTab: sparePartId ? 'spares' : 'components',
+        viewMode: 'folders',
+      });
+      setActiveNav('assets');
+      setMobileMenuOpen(false);
+    },
+    [plantData.machines, navigateAssetFocus]
+  );
+
+  // Sync URL pathname for routed views (/login, /dashboard, /assets, /machines/:id, /spare-parts, /alerts, /reports, /settings)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isAuthenticatedSession = isDemoMode || (Boolean(user) && Boolean(workspaceProfile.companyCode));
+    let targetPath = '/login';
+    if (isAuthenticatedSession) {
+      if (activeNav === 'assets') {
+        targetPath = assetFocus?.machineId ? `/machines/${assetFocus.machineId}` : '/assets';
+      } else if (activeNav === 'energy') {
+        targetPath = '/energy';
+      } else if (activeNav === 'store' || activeNav === 'procurement') {
+        targetPath = '/spare-parts';
+      } else if (activeNav === 'alerts' || activeNav === 'maintenance' || activeNav === 'complaints') {
+        targetPath = '/alerts';
+      } else if (activeNav === 'reports' || activeNav === 'activity' || activeNav === 'documents') {
+        targetPath = '/reports';
+      } else if (
+        activeNav === 'settings' ||
+        activeNav === 'users' ||
+        activeNav === 'update-requests' ||
+        activeNav === 'instructions' ||
+        activeNav === 'companies'
+      ) {
+        targetPath = '/settings';
+      } else {
+        targetPath = '/dashboard';
+      }
+    }
+    if (window.location.pathname !== targetPath) {
+      try {
+        const keepSearch = !isAuthenticatedSession && (inviteContext || inviteLinkError) ? window.location.search : '';
+        window.history.replaceState(null, '', `${targetPath}${keepSearch}`);
+      } catch {
+        // ignore sandbox history errors
+      }
+    }
+  }, [isDemoMode, user, workspaceProfile.companyCode, activeNav, assetFocus?.machineId, inviteContext, inviteLinkError]);
+
+  // Global Quick Search Results across the active workspace (scoped to assigned section when invited)
   const searchResults: GlobalSearchResult[] = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
     if (!q) return [];
     const results: GlobalSearchResult[] = [];
 
-    for (const sec of plantData.sections) {
+    for (const sec of sectionScopedPlantData.sections) {
       if (sec.name.toLowerCase().includes(q) || sec.code.toLowerCase().includes(q)) {
         results.push({
           id: `sec-${sec.id}`,
@@ -373,7 +974,7 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const m of plantData.machines) {
+    for (const m of sectionScopedPlantData.machines) {
       if (
         m.name.toLowerCase().includes(q) ||
         m.code.toLowerCase().includes(q) ||
@@ -393,7 +994,7 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const part of plantData.spareParts) {
+    for (const part of sectionScopedPlantData.spareParts) {
       if (part.name.toLowerCase().includes(q) || part.partNumber.toLowerCase().includes(q)) {
         results.push({
           id: `part-${part.id}`,
@@ -409,7 +1010,7 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const bd of plantData.breakdownLogs) {
+    for (const bd of sectionScopedPlantData.breakdownLogs) {
       if (
         bd.ticketCode.toLowerCase().includes(q) ||
         bd.failureMode.toLowerCase().includes(q)
@@ -428,7 +1029,7 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const cmp of plantData.complaints) {
+    for (const cmp of sectionScopedPlantData.complaints) {
       if (cmp.complaintCode.toLowerCase().includes(q) || cmp.title.toLowerCase().includes(q)) {
         results.push({
           id: `cmp-${cmp.id}`,
@@ -444,7 +1045,7 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const req of plantData.requisitions) {
+    for (const req of sectionScopedPlantData.requisitions) {
       if (req.reqNumber.toLowerCase().includes(q) || req.itemDescription.toLowerCase().includes(q)) {
         results.push({
           id: `req-${req.id}`,
@@ -463,12 +1064,12 @@ function FactoryMaintenanceShell() {
     return results.slice(0, 10);
   }, [
     globalQuery,
-    plantData.sections,
-    plantData.machines,
-    plantData.spareParts,
-    plantData.breakdownLogs,
-    plantData.complaints,
-    plantData.requisitions,
+    sectionScopedPlantData.sections,
+    sectionScopedPlantData.machines,
+    sectionScopedPlantData.spareParts,
+    sectionScopedPlantData.breakdownLogs,
+    sectionScopedPlantData.complaints,
+    sectionScopedPlantData.requisitions,
     openSectionFolder,
     openMachineFolder,
   ]);
@@ -576,15 +1177,29 @@ function FactoryMaintenanceShell() {
       activeRole.toLowerCase().includes('admin') &&
       !hasTakenScreenshotForCompany(workspaceProfile.companyCode)
     ) {
-      setScreenshotTarget({
-        companyName: workspaceProfile.companyName,
-        companyCode: workspaceProfile.companyCode,
-      });
+      setScreenshotTarget((prev) =>
+        prev &&
+        prev.companyCode === workspaceProfile.companyCode &&
+        prev.companyName === workspaceProfile.companyName
+          ? prev
+          : {
+              companyName: workspaceProfile.companyName,
+              companyCode: workspaceProfile.companyCode,
+            }
+      );
       setShowScreenshotModal(true);
     }
   }, [user, workspaceProfile.companyCode, workspaceProfile.companyName, workspaceProfile.selectedRole, plantData.currentUser?.role]);
 
   const fetchPlantState = useCallback(async (): Promise<boolean> => {
+    if (isDemoMode) {
+      setPlantData((prev) => ({
+        ...prev,
+        syncedAt: new Date().toISOString(),
+      }));
+      setLastRefreshedAt(new Date());
+      return true;
+    }
     if (!user) return false;
     if (!workspaceProfile.companyCode) {
       setPlantData(INITIAL_EMPTY_STATE);
@@ -606,30 +1221,50 @@ function FactoryMaintenanceShell() {
         workspaceProfile.companyCode,
         workspaceProfile.companyName,
         workspaceProfile.selectedRole,
-        workspaceProfile.selectedShift
+        workspaceProfile.selectedShift,
+        undefined,
+        {
+          onSyncWarning: (warnErr) => {
+            setApiError(formatFirestoreErrorForUi(warnErr));
+          },
+        }
       );
       setPlantData(data);
-      saveLocalPlantState(data, workspaceProfile.companyCode);
+      setLastRefreshedAt(new Date());
+      scheduleSaveLocalPlantState(data, workspaceProfile.companyCode);
       return true;
     } catch (err: any) {
       console.error('Failed to load workspace from Cloud Firestore:', err);
+      if (isOfflineOrUnavailableError(err)) {
+        void testFirestoreConnection();
+        const cached = loadLocalPlantState(undefined, { companyCode: workspaceProfile.companyCode });
+        if (hasUsablePlantCache(cached)) {
+          setPlantData(cached);
+        }
+      }
       setApiError(formatFirestoreErrorForUi(err));
       return false;
     } finally {
       setSyncing(false);
     }
-  }, [user, workspaceProfile]);
+  }, [isDemoMode, user, workspaceProfile]);
 
   useEffect(() => {
     if (!user) return;
     if (!workspaceProfile.companyCode) {
+      lastLoadedCompanyCodeRef.current = '';
       setPlantData(INITIAL_EMPTY_STATE);
       return;
     }
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
 
-    setPlantData(INITIAL_EMPTY_STATE);
+    if (lastLoadedCompanyCodeRef.current !== workspaceProfile.companyCode) {
+      lastLoadedCompanyCodeRef.current = workspaceProfile.companyCode;
+      // Show cached workspace immediately (stale-while-revalidate) while fresh Firestore data loads
+      const cached = loadLocalPlantState(undefined, { companyCode: workspaceProfile.companyCode });
+      setPlantData(hasUsablePlantCache(cached) ? cached : INITIAL_EMPTY_STATE);
+    }
 
     const initAndSubscribe = async () => {
       const firestoreReady = await fetchPlantState();
@@ -639,8 +1274,19 @@ function FactoryMaintenanceShell() {
           workspaceProfile.companyCode,
           (partial) => {
             setPlantData((prev) => {
+              // Skip exact redundant initial echo matching the just-fetched workspace snapshot
+              if (
+                'machines' in partial &&
+                partial.syncedAt &&
+                prev.syncedAt &&
+                partial.syncedAt === prev.syncedAt
+              ) {
+                return prev;
+              }
               const next = { ...prev, ...partial };
-              saveLocalPlantState(next, workspaceProfile.companyCode);
+              if ('machines' in partial) {
+                scheduleSaveLocalPlantState(next, workspaceProfile.companyCode);
+              }
               return next;
             });
           },
@@ -665,6 +1311,10 @@ function FactoryMaintenanceShell() {
     role?: string;
     shift?: string;
     starterSeed?: Partial<PlantStateData>;
+    inviteToken?: string;
+    inviteScope?: 'section' | 'company';
+    expectedSectionId?: number;
+    explicitRoleChange?: boolean;
   }) => {
     const targetCode = formatCompanyCode(
       updates.companyCode ?? updates.companyName ?? workspaceProfile.companyCode
@@ -698,17 +1348,27 @@ function FactoryMaintenanceShell() {
         targetName,
         targetRole,
         targetShift,
-        updates.starterSeed
+        updates.starterSeed,
+        {
+          inviteToken: updates.inviteToken,
+          inviteScope: updates.inviteScope,
+          expectedSectionId: updates.expectedSectionId,
+          explicitRoleChange: updates.explicitRoleChange,
+        }
       );
+      const syncedRole = freshState.currentUser?.role || targetRole;
       updateWorkspaceProfile({
         companyName: targetName,
         companyCode: targetCode,
-        selectedRole: targetRole,
+        selectedRole: syncedRole,
         selectedShift: targetShift,
       });
       setPlantData(freshState);
       saveLocalPlantState(freshState, targetCode);
-      setAssetFocus(null);
+      navigateAssetFocus(null);
+      if (updates.inviteToken) {
+        clearInviteFromUrl();
+      }
     } catch (err: any) {
       console.error('Failed to create or switch company profile in Cloud Firestore:', err);
       setApiError(formatFirestoreErrorForUi(err));
@@ -718,7 +1378,24 @@ function FactoryMaintenanceShell() {
     }
   };
 
+  const handleEnterDemoFacility = useCallback(() => {
+    setIsDemoMode(true);
+    setPlantData(buildDemoPowerPlantState());
+    setLastRefreshedAt(new Date());
+    setApiError(null);
+    navigateAssetFocus(null);
+    setActiveNav('dashboard');
+  }, [navigateAssetFocus]);
+
   const handleLogoutCompany = () => {
+    if (isDemoMode) {
+      setIsDemoMode(false);
+      setPlantData(INITIAL_EMPTY_STATE);
+      setApiError(null);
+      navigateAssetFocus(null);
+      setActiveNav('dashboard');
+      return;
+    }
     logoutCompany();
     setPlantData(INITIAL_EMPTY_STATE);
     setApiError(null);
@@ -732,7 +1409,7 @@ function FactoryMaintenanceShell() {
     setShowAccountModal(false);
     setShowCompanyModal(false);
     setMobileMenuOpen(false);
-    setAssetFocus(null);
+    navigateAssetFocus(null);
     setActiveNav('dashboard');
   };
 
@@ -829,7 +1506,7 @@ function FactoryMaintenanceShell() {
       isRetiredOrDeletedCompany(finalCode, finalName)
     ) {
       const msg =
-        'অনুগ্রহ করে আপনার কোম্পানি বা ফ্যাক্টরির আসল নাম ও ইংরেজি Access Code লিখুন (e.g. SQUARE-TEXTILES)।';
+        'Please enter a valid company name and alphanumeric Access Code (e.g. SQUARE-TEXTILES).';
       console.error('Company login validation failed:', msg);
       setApiError(msg);
       return false;
@@ -889,7 +1566,284 @@ function FactoryMaintenanceShell() {
     }
   };
 
-  const mutateAndRefresh = async (url: string, method: string, payload: any) => {
+  const mutateAndRefreshWithState = async (
+    url: string,
+    method: string,
+    payload: any
+  ): Promise<PlantStateData> => {
+    if (isDemoMode) {
+      // Allow live Running/Stopped switch & hour simulation in Demo Facility so operators can inspect the live counters
+      const statusMatch = url.match(/^\/api\/machines\/(\d+)\/status$/);
+      if (statusMatch && method === 'PATCH') {
+        const machineId = Number(statusMatch[1]);
+        const nextStatus = payload?.status || 'Stopped';
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const draft = {
+            machines: prev.machines.map((m) => ({ ...m })),
+            components: prev.components.map((c) => ({ ...c })),
+            spareParts: prev.spareParts.map((sp) => ({ ...sp })),
+            preventiveSchedules: prev.preventiveSchedules.map((pm) => ({ ...pm })),
+          };
+          const target = draft.machines.find((m) => m.id === machineId);
+          if (target) {
+            if (target.status === 'Running') {
+              commitMachineAndLinkedSessionHours(draft, machineId, nowMs);
+            }
+            target.status = nextStatus;
+            target.lastStartedAt = nextStatus === 'Running' ? nowIso : null;
+            for (const pm of draft.preventiveSchedules) {
+              if (pm.machineId === machineId) {
+                pm.complianceStatus = computeRunningHourPmStatus(pm, target.operatingHours).complianceStatus;
+              }
+            }
+          }
+          updatedState = { ...prev, ...draft, syncedAt: nowIso };
+          return updatedState;
+        });
+        pushToast('info', `Demo preview: Unit status set to ${nextStatus} (local preview only).`);
+        return updatedState;
+      }
+      const runningHoursMatch = url.match(/^\/api\/machines\/(\d+)\/running-hours$/);
+      if (runningHoursMatch && method === 'PATCH') {
+        const machineId = Number(runningHoursMatch[1]);
+        const nextHr = Math.max(0, Number(payload?.operatingHours) || 0);
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const draft = {
+            machines: prev.machines.map((m) => ({ ...m })),
+            components: prev.components.map((c) => ({ ...c })),
+            spareParts: prev.spareParts.map((sp) => ({ ...sp })),
+            preventiveSchedules: prev.preventiveSchedules.map((pm) => ({ ...pm })),
+          };
+          applyMachineRunningHourDelta(draft, machineId, nextHr, nowMs);
+          updatedState = { ...prev, ...draft, syncedAt: nowIso };
+          return updatedState;
+        });
+        pushToast('info', 'Demo preview: Meter updated and cascaded to linked items (local preview only).');
+        return updatedState;
+      }
+      const resetCmpMatch = url.match(/^\/api\/components\/(\d+)\/reset-lifetime$/);
+      if (resetCmpMatch && method === 'POST') {
+        const compId = Number(resetCmpMatch[1]);
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const draft = {
+            machines: prev.machines.map((m) => ({ ...m })),
+            components: prev.components.map((c) => ({ ...c })),
+            spareParts: prev.spareParts.map((sp) => ({ ...sp })),
+            preventiveSchedules: prev.preventiveSchedules.map((pm) => ({ ...pm })),
+          };
+          const comp = draft.components.find((c) => c.id === compId);
+          if (comp) {
+            const parent = draft.machines.find((m) => m.id === comp.machineId);
+            if (parent?.status === 'Running') {
+              commitMachineAndLinkedSessionHours(draft, parent.id, nowMs);
+            }
+            comp.runningHours = 0;
+            comp.lastResetAt = nowIso;
+            if (payload?.installedDate) comp.installedDate = String(payload.installedDate).slice(0, 10);
+            if (payload?.lifetimeHours !== undefined && payload?.lifetimeHours !== '') {
+              comp.lifetimeHours = Math.max(0, Number(payload.lifetimeHours) || 0);
+            }
+          }
+          updatedState = { ...prev, ...draft, syncedAt: nowIso };
+          return updatedState;
+        });
+        pushToast('info', 'Demo preview: Component hours reset (local preview only).');
+        return updatedState;
+      }
+      const resetSpMatch = url.match(/^\/api\/spare-parts\/(\d+)\/reset-lifetime$/);
+      if (resetSpMatch && method === 'POST') {
+        const spId = Number(resetSpMatch[1]);
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const draft = {
+            machines: prev.machines.map((m) => ({ ...m })),
+            components: prev.components.map((c) => ({ ...c })),
+            spareParts: prev.spareParts.map((sp) => ({ ...sp })),
+            preventiveSchedules: prev.preventiveSchedules.map((pm) => ({ ...pm })),
+          };
+          const sp = draft.spareParts.find((p) => p.id === spId);
+          if (sp) {
+            const parentId = getSparePartParentMachineId(sp, draft.components);
+            const parent = parentId ? draft.machines.find((m) => m.id === parentId) : undefined;
+            if (parent?.status === 'Running') {
+              commitMachineAndLinkedSessionHours(draft, parent.id, nowMs);
+            }
+            sp.runningHours = 0;
+            sp.lastResetAt = nowIso;
+            sp.lastReplacedAt = String(payload?.installedDate || nowIso.slice(0, 10)).slice(0, 10);
+            if (payload?.lifetimeHours !== undefined && payload?.lifetimeHours !== '') {
+              sp.lifetimeHours = Math.max(0, Number(payload.lifetimeHours) || 0);
+            }
+          }
+          updatedState = { ...prev, ...draft, syncedAt: nowIso };
+          return updatedState;
+        });
+        pushToast('info', 'Demo preview: Spare part hours reset (local preview only).');
+        return updatedState;
+      }
+      const moveCompMatch = url.match(/^\/api\/components\/(\d+)\/move$/);
+      if (moveCompMatch && method === 'POST') {
+        const compId = Number(moveCompMatch[1]);
+        const dir = payload?.direction === 'up' ? 'up' : 'down';
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const target = prev.components.find((c) => c.id === compId);
+          if (!target) return prev;
+          const components = moveOrderedSubset(
+            prev.components,
+            (c) => c.machineId === target.machineId,
+            compId,
+            dir
+          );
+          updatedState = { ...prev, components };
+          return updatedState;
+        });
+        return updatedState;
+      }
+      const moveSpMatch = url.match(/^\/api\/spare-parts\/(\d+)\/move$/);
+      if (moveSpMatch && method === 'POST') {
+        const spId = Number(moveSpMatch[1]);
+        const dir = payload?.direction === 'up' ? 'up' : 'down';
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const spareParts = moveSparePartOrdered(prev.spareParts, prev.components, spId, dir, {
+            scope: payload?.scope,
+            componentId: payload?.componentId ?? null,
+            machineId: payload?.machineId ?? null,
+          });
+          updatedState = { ...prev, spareParts };
+          return updatedState;
+        });
+        return updatedState;
+      }
+      if (url === '/api/machine-history' && method === 'POST') {
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const nextId = prev.machineHistory.reduce((max, h) => (h.id > max ? h.id : max), 0) + 1;
+          const eventDate = String(payload?.eventDate || new Date().toISOString().slice(0, 10)).trim();
+          const newEntry = {
+            id: nextId,
+            machineId: Number(payload?.machineId),
+            eventType: String(payload?.eventType || 'Scheduled Maintenance').trim(),
+            summary: String(payload?.summary || 'Maintenance log entry').trim(),
+            partsReplaced: String(payload?.partsReplaced || '').trim(),
+            technician: String(payload?.technician || '').trim(),
+            costIncurred: Number(payload?.costIncurred) || 0,
+            eventDate,
+            completedAt: payload?.completedAt ? String(payload.completedAt) : new Date().toISOString(),
+            counterName: payload?.counterName ? String(payload.counterName).trim() : undefined,
+            runningHrAtCompletion:
+              payload?.runningHrAtCompletion !== undefined && payload?.runningHrAtCompletion !== null && payload?.runningHrAtCompletion !== ''
+                ? Number(payload.runningHrAtCompletion)
+                : undefined,
+            workDescription: String(payload?.workDescription || '').trim(),
+            notes: String(payload?.notes || '').trim(),
+          };
+          updatedState = {
+            ...prev,
+            machineHistory: [newEntry, ...prev.machineHistory],
+            syncedAt: new Date().toISOString(),
+          };
+          return updatedState;
+        });
+        pushToast('info', 'Demo preview: Log book entry added (local preview only).');
+        return updatedState;
+      }
+      const historyItemMatch = url.match(/^\/api\/machine-history\/(\d+)$/);
+      if (historyItemMatch && method === 'PATCH') {
+        const entryId = Number(historyItemMatch[1]);
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          const machineHistory = prev.machineHistory.map((h) => {
+            if (h.id !== entryId) return h;
+            return {
+              ...h,
+              eventType: payload?.eventType !== undefined ? String(payload.eventType).trim() : h.eventType,
+              summary: payload?.summary !== undefined ? String(payload.summary).trim() : h.summary,
+              partsReplaced: payload?.partsReplaced !== undefined ? String(payload.partsReplaced).trim() : h.partsReplaced,
+              technician: payload?.technician !== undefined ? String(payload.technician).trim() : h.technician,
+              costIncurred: payload?.costIncurred !== undefined ? Number(payload.costIncurred) || 0 : h.costIncurred,
+              eventDate: payload?.eventDate !== undefined ? String(payload.eventDate).trim() : h.eventDate,
+              counterName: payload?.counterName !== undefined ? String(payload.counterName || '').trim() || undefined : h.counterName,
+              runningHrAtCompletion:
+                payload?.runningHrAtCompletion !== undefined
+                  ? payload.runningHrAtCompletion === null || payload.runningHrAtCompletion === ''
+                    ? undefined
+                    : Number(payload.runningHrAtCompletion)
+                  : h.runningHrAtCompletion,
+              workDescription: payload?.workDescription !== undefined ? String(payload.workDescription).trim() : h.workDescription,
+              notes: payload?.notes !== undefined ? String(payload.notes).trim() : h.notes,
+            };
+          });
+          updatedState = { ...prev, machineHistory, syncedAt: new Date().toISOString() };
+          return updatedState;
+        });
+        pushToast('info', 'Demo preview: Log book entry updated (local preview only).');
+        return updatedState;
+      }
+      if (historyItemMatch && method === 'DELETE') {
+        const entryId = Number(historyItemMatch[1]);
+        let updatedState = plantData;
+        setPlantData((prev) => {
+          updatedState = {
+            ...prev,
+            machineHistory: prev.machineHistory.filter((h) => h.id !== entryId),
+            syncedAt: new Date().toISOString(),
+          };
+          return updatedState;
+        });
+        pushToast('info', 'Demo preview: Log book entry removed (local preview only).');
+        return updatedState;
+      }
+      const msg = 'Demo facility is read-only. Sign in with Google to save changes.';
+      pushToast('info', msg);
+      throw new Error(msg);
+    }
+
+    // Optimistic instant swap for Component / Spare Part reordering so arrow taps feel immediate
+    const moveCompMatch = url.match(/^\/api\/components\/(\d+)\/move$/);
+    const moveSpMatch = url.match(/^\/api\/spare-parts\/(\d+)\/move$/);
+    const previousSnapshot = moveCompMatch || moveSpMatch ? plantData : null;
+    if (moveCompMatch && method === 'POST') {
+      const compId = Number(moveCompMatch[1]);
+      const dir = payload?.direction === 'up' ? 'up' : 'down';
+      setPlantData((prev) => {
+        const target = prev.components.find((c) => c.id === compId);
+        if (!target) return prev;
+        return {
+          ...prev,
+          components: moveOrderedSubset(
+            prev.components,
+            (c) => c.machineId === target.machineId,
+            compId,
+            dir
+          ),
+        };
+      });
+    } else if (moveSpMatch && method === 'POST') {
+      const spId = Number(moveSpMatch[1]);
+      const dir = payload?.direction === 'up' ? 'up' : 'down';
+      setPlantData((prev) => ({
+        ...prev,
+        spareParts: moveSparePartOrdered(prev.spareParts, prev.components, spId, dir, {
+          scope: payload?.scope,
+          componentId: payload?.componentId ?? null,
+          machineId: payload?.machineId ?? null,
+        }),
+      }));
+    }
+
     setSyncing(true);
     setApiError(null);
     try {
@@ -911,14 +1865,28 @@ function FactoryMaintenanceShell() {
         ...prev,
         ...freshState,
       }));
+      setLastRefreshedAt(new Date());
       saveLocalPlantState(freshState, workspaceProfile.companyCode);
+      if (!moveCompMatch && !moveSpMatch) {
+        pushToast('success', 'Saved to plant workspace.');
+      }
+      return freshState;
     } catch (err: any) {
+      if (previousSnapshot) {
+        setPlantData(previousSnapshot);
+      }
       console.error(`Firestore mutation failed (${method} ${url}):`, err);
-      setApiError(formatFirestoreErrorForUi(err));
+      const errMsg = formatFirestoreErrorForUi(err);
+      setApiError(errMsg);
+      pushToast('error', errMsg);
       throw err;
     } finally {
       setSyncing(false);
     }
+  };
+
+  const mutateAndRefresh = async (url: string, method: string, payload: any): Promise<void> => {
+    await mutateAndRefreshWithState(url, method, payload);
   };
 
   const handleDeleteCompanyProfile = async (companyCode: string, _companyName: string) => {
@@ -945,13 +1913,18 @@ function FactoryMaintenanceShell() {
     setOnboardingCompanyCodeError(null);
     setOnboardingRoleError(null);
 
+    if (inviteLinkError) {
+      setOnboardingInlineError(inviteLinkError);
+      return;
+    }
+
     const cleanRole = onboardingRole.trim().slice(0, 80);
     if (!cleanRole || cleanRole === CUSTOM_ROLE_SENTINEL) {
       setOnboardingRoleError(copy.validation.emptyCustomRole);
       return;
     }
 
-    const rawCode = onboardingCompanyCode.trim();
+    const rawCode = inviteContext ? inviteContext.companyCode : onboardingCompanyCode.trim();
     let formattedCode = '';
     if (rawCode.length > 0) {
       formattedCode = formatCompanyCode(rawCode);
@@ -965,13 +1938,20 @@ function FactoryMaintenanceShell() {
       }
     }
 
+    const isCompanyInviteLink =
+      inviteContext?.scope === 'company' || Boolean(inviteContext?.token?.startsWith('co_'));
+    if (inviteContext && !isCompanyInviteLink && isAdminRoleName(cleanRole)) {
+      setOnboardingRoleError('Invited section members must select a non-admin role.');
+      return;
+    }
+
     setOnboardingSubmitting(true);
     try {
-      let signedIn = Boolean(auth.currentUser && auth.currentUser.emailVerified);
+      let signedIn = Boolean(auth?.currentUser && auth.currentUser.emailVerified);
       if (!signedIn) {
         signedIn = await signInWithGoogleAccountSelector();
       }
-      if (!signedIn || !auth.currentUser) {
+      if (!signedIn || !auth?.currentUser) {
         setOnboardingInlineError(copy.validation.signInCancelled);
         return;
       }
@@ -981,9 +1961,13 @@ function FactoryMaintenanceShell() {
       if (formattedCode) {
         await handleSwitchProfileAndRole({
           companyCode: formattedCode,
-          companyName: rawCode,
-          role: cleanRole,
+          companyName: inviteContext?.companyName || rawCode,
+          role: isCompanyInviteLink && inviteContext?.defaultRole ? inviteContext.defaultRole : cleanRole,
           shift: normalizedShift,
+          inviteToken: inviteContext?.token,
+          inviteScope: isCompanyInviteLink ? 'company' : inviteContext ? 'section' : undefined,
+          expectedSectionId: isCompanyInviteLink ? undefined : inviteContext?.sectionId,
+          explicitRoleChange: true,
         });
       } else {
         const uidPrefix =
@@ -1006,6 +1990,7 @@ function FactoryMaintenanceShell() {
           role: cleanRole,
           shift: normalizedShift,
           starterSeed,
+          explicitRoleChange: true,
         });
       }
     } catch (err: any) {
@@ -1014,6 +1999,58 @@ function FactoryMaintenanceShell() {
       setOnboardingSubmitting(false);
     }
   };
+
+  const currentCompanyCode = isDemoMode ? 'DEMO-UNIT-04' : workspaceProfile.companyCode;
+
+  const [clearedAlertIds, setClearedAlertIds] = useState<string[]>(() =>
+    loadClearedAlertsFromStorage(isDemoMode ? 'DEMO-UNIT-04' : workspaceProfile.companyCode)
+  );
+
+  useEffect(() => {
+    setClearedAlertIds(loadClearedAlertsFromStorage(currentCompanyCode));
+  }, [currentCompanyCode]);
+
+  const handleClearAlert = useCallback(
+    (id: string) => {
+      setClearedAlertIds((prev) => {
+        const next = prev.includes(id) ? prev : [...prev, id];
+        saveClearedAlertsToStorage(next, currentCompanyCode);
+        return next;
+      });
+      pushToast('info', 'Alert stopped & silenced');
+    },
+    [currentCompanyCode, pushToast]
+  );
+
+  const handleRestoreAlert = useCallback(
+    (id: string) => {
+      setClearedAlertIds((prev) => {
+        const next = prev.filter((x) => x !== id);
+        saveClearedAlertsToStorage(next, currentCompanyCode);
+        return next;
+      });
+      pushToast('info', 'Alert restored to active notifications');
+    },
+    [currentCompanyCode, pushToast]
+  );
+
+  const handleClearAllAlerts = useCallback(
+    (ids: string[]) => {
+      setClearedAlertIds((prev) => {
+        const next = Array.from(new Set([...prev, ...ids]));
+        saveClearedAlertsToStorage(next, currentCompanyCode);
+        return next;
+      });
+      pushToast('info', 'All active alerts cleared & silenced');
+    },
+    [currentCompanyCode, pushToast]
+  );
+
+  const handleRestoreAllAlerts = useCallback(() => {
+    setClearedAlertIds([]);
+    saveClearedAlertsToStorage([], currentCompanyCode);
+    pushToast('info', 'All alerts restored to active feed');
+  }, [currentCompanyCode, pushToast]);
 
   const shellCopy = DASHBOARD_COPY[language];
 
@@ -1025,10 +2062,80 @@ function FactoryMaintenanceShell() {
       title: string;
       subtitle: string;
       severity: 'critical' | 'warning';
+      machineId?: number;
+      componentId?: number;
     }[] = [];
 
-    for (const pm of plantData.preventiveSchedules) {
-      const m = plantData.machines.find((x) => x.id === pm.machineId);
+    for (const cmp of sectionScopedPlantData.components) {
+      const liveCmpHr = getEffectiveComponentRunningHours(
+        cmp,
+        sectionScopedPlantData.machines,
+        now
+      );
+      const life = computeComponentLifetimeStatus(cmp, liveCmpHr);
+      const m = sectionScopedPlantData.machines.find((x) => x.id === cmp.machineId);
+      if (life.state === 'overdue') {
+        items.push({
+          id: `cmp-life-ov-${cmp.id}`,
+          title: `${m?.code || `MCH-${cmp.machineId}`} · ${cmp.code} ${cmp.name}`,
+          subtitle:
+            life.overdueHours > 0
+              ? `OVERDUE +${life.overdueHours.toFixed(1)}h (${life.runningHours.toFixed(0)}/${life.lifetimeHours.toFixed(0)}h)`
+              : `OVERDUE (${life.runningHours.toFixed(0)}/${life.lifetimeHours.toFixed(0)}h)`,
+          severity: 'critical',
+          machineId: cmp.machineId,
+          componentId: cmp.id,
+        });
+      } else if (life.state === 'warning') {
+        items.push({
+          id: `cmp-life-warn-${cmp.id}`,
+          title: `${m?.code || `MCH-${cmp.machineId}`} · ${cmp.code} ${cmp.name}`,
+          subtitle: `${Math.round(life.percentUsed)}% Lifetime · ${life.remainingHours.toFixed(0)}h left`,
+          severity: 'warning',
+          machineId: cmp.machineId,
+          componentId: cmp.id,
+        });
+      }
+    }
+
+    for (const sp of sectionScopedPlantData.spareParts) {
+      const parentMachineId = getSparePartParentMachineId(sp, sectionScopedPlantData.components);
+      if (!parentMachineId) continue;
+      const liveSpHr = getEffectiveSparePartRunningHours(
+        sp,
+        sectionScopedPlantData.machines,
+        sectionScopedPlantData.components,
+        now
+      );
+      const life = computeSparePartLifetimeStatus(sp, liveSpHr);
+      if (life.state === 'overdue') {
+        const m = sectionScopedPlantData.machines.find((x) => x.id === parentMachineId);
+        items.push({
+          id: `sp-life-ov-${sp.id}`,
+          title: `${m?.code || `MCH-${parentMachineId}`} · ${sp.partNumber} ${sp.name}`,
+          subtitle:
+            life.overdueHours > 0
+              ? `OVERDUE +${life.overdueHours.toFixed(1)}h (${life.runningHours.toFixed(0)}/${life.lifetimeHours.toFixed(0)}h)`
+              : `OVERDUE (${life.runningHours.toFixed(0)}/${life.lifetimeHours.toFixed(0)}h)`,
+          severity: 'critical',
+          machineId: parentMachineId,
+          componentId: sp.componentId ?? undefined,
+        });
+      } else if (life.state === 'warning') {
+        const m = sectionScopedPlantData.machines.find((x) => x.id === parentMachineId);
+        items.push({
+          id: `sp-life-warn-${sp.id}`,
+          title: `${m?.code || `MCH-${parentMachineId}`} · ${sp.partNumber} ${sp.name}`,
+          subtitle: `${Math.round(life.percentUsed)}% Spare Life · ${life.remainingHours.toFixed(0)}h left`,
+          severity: 'warning',
+          machineId: parentMachineId,
+          componentId: sp.componentId ?? undefined,
+        });
+      }
+    }
+
+    for (const pm of sectionScopedPlantData.preventiveSchedules) {
+      const m = sectionScopedPlantData.machines.find((x) => x.id === pm.machineId);
       const hr = m ? getEffectiveMachineRunningHours(m, now) : 0;
       const st = computeRunningHourPmStatus(pm, hr);
       if (st.state === 'overdue') {
@@ -1048,7 +2155,7 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const bd of plantData.breakdownLogs) {
+    for (const bd of sectionScopedPlantData.breakdownLogs) {
       if (bd.status !== 'Resolved' && bd.status !== 'Closed') {
         items.push({
           id: `bd-${bd.id}`,
@@ -1059,9 +2166,17 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    for (const al of plantData.lowStockAlerts) {
+    for (const al of sectionScopedPlantData.lowStockAlerts) {
       if (al.alertStatus !== 'Resolved') {
-        const part = plantData.spareParts.find((p) => p.id === al.sparePartId);
+        const part = sectionScopedPlantData.spareParts.find((p) => p.id === al.sparePartId);
+        // Exclude asset-linked parts: low stock status is strictly for general store stock balance
+        if (
+          part &&
+          ((part.machineId !== null && part.machineId !== undefined) ||
+            (part.componentId !== null && part.componentId !== undefined))
+        ) {
+          continue;
+        }
         items.push({
           id: `ls-${al.id}`,
           title: part ? `${part.partNumber} · ${part.name}` : `Part #${al.sparePartId}`,
@@ -1071,9 +2186,103 @@ function FactoryMaintenanceShell() {
       }
     }
 
-    const hasCritical = items.some((i) => i.severity === 'critical');
-    return { items, count: items.length, hasCritical };
-  }, [plantData, shellCopy]);
+    const activeItems = items.filter((item) => !isAlertCleared(item.id, clearedAlertIds));
+    const hasCritical = activeItems.some((i) => i.severity === 'critical');
+    return { items: activeItems, allItems: items, count: activeItems.length, hasCritical };
+  }, [sectionScopedPlantData, shellCopy, clearedAlertIds]);
+
+  const inAppInviteDialog = useMemo<{
+    title: string;
+    message: string;
+    canSwitchAccount: boolean;
+  } | null>(() => {
+    if (isDemoMode || !user || !workspaceProfile.companyCode) return null;
+    if (inviteLookupPending) return null;
+    if (inviteLinkError) {
+      return {
+        title: 'Invalid or Blocked Invite Link',
+        message: inviteLinkError,
+        canSwitchAccount: false,
+      };
+    }
+    if (!inviteContext) return null;
+    const activeCode = workspaceProfile.companyCode;
+    const activeName = workspaceProfile.companyName || activeCode;
+    if (inviteContext.companyCode !== activeCode) {
+      return {
+        title: 'Invite Belongs to Another Workspace',
+        message: `You opened a ${
+          inviteContext.scope === 'company' ? 'company' : 'section'
+        } invite link for ${
+          inviteContext.companyName || inviteContext.companyCode
+        }, but you are currently signed into ${activeName} (${
+          user.email || 'active session'
+        }). Sign out to switch accounts, or exit this invite link to stay in your current workspace.`,
+        canSwitchAccount: true,
+      };
+    }
+    if (!plantData.currentUser || isCompanyAdmin || inviteContext.scope === 'company') return null;
+    if (
+      inviteContext.sectionId > 0 &&
+      !plantData.currentUser.assignedSectionIds?.includes(inviteContext.sectionId)
+    ) {
+      const targetSecLabel =
+        inviteContext.sectionName || `Section #${inviteContext.sectionId}`;
+      return {
+        title: 'Section Assignment Locked',
+        message: `You opened an invite link for ${targetSecLabel}, but your account (${
+          user.email || 'current user'
+        }) is already registered in ${activeName}. Only a Plant Admin can move or reassign your section in Users & Roles.`,
+        canSwitchAccount: true,
+      };
+    }
+    return null;
+  }, [
+    isDemoMode,
+    user,
+    workspaceProfile.companyCode,
+    workspaceProfile.companyName,
+    inviteLookupPending,
+    inviteLinkError,
+    inviteContext,
+    plantData.currentUser,
+    isCompanyAdmin,
+  ]);
+
+  useEffect(() => {
+    if (isDemoMode || !user || !workspaceProfile.companyCode) return;
+    if (inviteLookupPending || inviteLinkError || !inviteContext) return;
+    if (inviteContext.companyCode !== workspaceProfile.companyCode) return;
+    if (!plantData.currentUser) return;
+    if (inviteContext.scope === 'company') {
+      clearInviteFromUrl();
+      pushToast('info', 'Verified: your account is already a member of this company workspace.');
+      return;
+    }
+    if (isCompanyAdmin) {
+      clearInviteFromUrl();
+      pushToast('info', 'Signed in as Plant Admin — you already have access to all sections.');
+      return;
+    }
+    if (
+      inviteContext.sectionId > 0 &&
+      plantData.currentUser.assignedSectionIds?.includes(inviteContext.sectionId)
+    ) {
+      clearInviteFromUrl();
+      pushToast('info', 'Verified: your account is already assigned to this section.');
+    }
+  }, [
+    isDemoMode,
+    user,
+    workspaceProfile.companyCode,
+    inviteLookupPending,
+    inviteLinkError,
+    inviteContext,
+    plantData.currentUser,
+    isCompanyAdmin,
+    clearInviteFromUrl,
+    pushToast,
+  ]);
 
   const userInitials = useMemo(() => {
     const source =
@@ -1093,7 +2302,7 @@ function FactoryMaintenanceShell() {
       <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex items-center justify-center p-4">
         <div className="cmms-card px-6 py-5 flex items-center gap-3">
           <RefreshCw className="w-5 h-5 text-[var(--accent-color)] animate-spin" />
-          <span className="text-xs font-mono-tech uppercase tracking-wider">
+          <span className="text-xs font-mono-tech">
             Initializing Industrial CMMS Terminal...
           </span>
         </div>
@@ -1104,7 +2313,7 @@ function FactoryMaintenanceShell() {
   // =========================================================================
   // STREAMLINED BILINGUAL SPLIT-SCREEN ONBOARDING
   // =========================================================================
-  if (!user || !workspaceProfile.companyCode) {
+  if (!isDemoMode && (!user || !workspaceProfile.companyCode)) {
     return (
       <OnboardingScreen
         language={language}
@@ -1113,6 +2322,7 @@ function FactoryMaintenanceShell() {
         onChangeCompanyCode={setOnboardingCompanyCode}
         role={onboardingRole}
         onChangeRole={setOnboardingRole}
+        availableRoles={onboardingAvailableRoles}
         shift={onboardingShift}
         onChangeShift={setOnboardingShift}
         submitting={onboardingSubmitting}
@@ -1125,6 +2335,14 @@ function FactoryMaintenanceShell() {
           setOnboardingRoleError(null);
         }}
         onSubmitGoogle={handleOnboardingGoogleSubmit}
+        onEnterDemoFacility={handleEnterDemoFacility}
+        inviteContext={inviteContext}
+        inviteLinkError={inviteLinkError}
+        onClearInvite={() => {
+          clearInviteFromUrl();
+          setOnboardingCompanyCode('');
+          setOnboardingInlineError(null);
+        }}
         forgotCompanyName={forgotCompanyName}
         onChangeForgotCompanyName={(val) => {
           setForgotCompanyName(val);
@@ -1153,18 +2371,152 @@ function FactoryMaintenanceShell() {
     );
   }
 
-  const currentActiveRole =
-    plantData.currentUser?.role || workspaceProfile.selectedRole || PLANT_ROLES[0];
-  const currentActiveShift = normalizeShiftLabel(
-    plantData.currentUser?.shift || workspaceProfile.selectedShift || PLANT_SHIFTS[0]
-  );
+  const currentActiveRole = isDemoMode
+    ? 'Plant Manager'
+    : plantData.currentUser?.role || workspaceProfile.selectedRole || PLANT_ROLES[0];
+  const currentActiveShift = isDemoMode
+    ? PLANT_SHIFTS[1]
+    : normalizeShiftLabel(
+        plantData.currentUser?.shift || workspaceProfile.selectedShift || PLANT_SHIFTS[0]
+      );
 
-  const activeCompanyName = workspaceProfile.companyName;
-  const activeCompanyCode = workspaceProfile.companyCode;
+  const activeCompanyName = isDemoMode
+    ? 'Unit 4 Thermal Power Plant'
+    : workspaceProfile.companyName;
+  const activeCompanyCode = isDemoMode ? 'DEMO-UNIT-04' : workspaceProfile.companyCode;
+
+  const handleCreateSectionInvite = async (
+    sectionId: number,
+    defaultRole: string
+  ): Promise<{ invite: SectionInvite; copied: boolean } | void> => {
+    const sec = plantData.sections.find((s) => s.id === sectionId);
+    if (!sec || isDemoMode) {
+      pushToast('info', 'Invite links are available in live company workspaces.');
+      return;
+    }
+    try {
+      const created = await createSectionInviteInFirestore({
+        companyCode: activeCompanyCode,
+        companyName: activeCompanyName,
+        sectionId: sec.id,
+        sectionCode: sec.code,
+        sectionName: sec.name,
+        defaultRole,
+      });
+      setSectionInvites((prev) => [created, ...prev.filter((i) => i.token !== created.token)]);
+      const url = buildSectionInviteUrl(activeCompanyCode, sec.id, created.token);
+      const copied = await copyTextToClipboard(url);
+      if (copied) {
+        pushToast('success', `Invite link created & copied for ${sec.name}`);
+      } else {
+        pushToast(
+          'info',
+          `Invite link created for ${sec.name}. Auto-copy was blocked — select the link box to copy.`
+        );
+      }
+      return { invite: created, copied };
+    } catch (err: any) {
+      pushToast('error', formatFirestoreErrorForUi(err));
+      throw err;
+    }
+  };
+
+  const handleRevokeSectionInvite = async (token: string): Promise<void> => {
+    if (isDemoMode) return;
+    try {
+      await revokeSectionInviteInFirestore(activeCompanyCode, token);
+      setSectionInvites((prev) =>
+        prev.map((inv) =>
+          inv.token === token ? { ...inv, active: false, updatedAt: new Date().toISOString() } : inv
+        )
+      );
+      pushToast('info', 'Section invite link revoked.');
+    } catch (err: any) {
+      pushToast('error', formatFirestoreErrorForUi(err));
+      throw err;
+    }
+  };
+
+  const handleCopySectionInviteLink = async (sec: Section): Promise<void> => {
+    if (isDemoMode) {
+      pushToast('info', 'Sign in to a live workspace to share section invite links.');
+      return;
+    }
+    const existing = sectionInvites.find((i) => i.sectionId === sec.id && i.active);
+    if (existing) {
+      const url = buildSectionInviteUrl(activeCompanyCode, sec.id, existing.token);
+      const copied = await copyTextToClipboard(url);
+      if (copied) {
+        pushToast('success', `Invite link copied for ${sec.name}`);
+      } else {
+        pushToast(
+          'info',
+          `Auto-copy is blocked in this window. Open Settings → Users to select and copy the link for ${sec.name}.`
+        );
+      }
+      return;
+    }
+    await handleCreateSectionInvite(sec.id, 'Technician');
+  };
+
+  const handleCreateCompanyInvite = async (
+    defaultRole: string
+  ): Promise<{ invite: CompanyInvite; copied: boolean } | void> => {
+    if (isDemoMode) {
+      pushToast('info', 'Invite links are available in live company workspaces.');
+      return;
+    }
+    try {
+      const created = await createCompanyInviteInFirestore({
+        companyCode: activeCompanyCode,
+        companyName: activeCompanyName,
+        defaultRole,
+      });
+      setCompanyInvites((prev) => [created, ...prev.filter((i) => i.token !== created.token)]);
+      const url = buildCompanyInviteUrl(activeCompanyCode, created.token);
+      const copied = await copyTextToClipboard(url);
+      if (copied) {
+        pushToast('success', `Company invite link (${created.defaultRole}) created & copied`);
+      } else {
+        pushToast(
+          'info',
+          `Company invite link (${created.defaultRole}) created. Auto-copy was blocked — press Ctrl/Cmd+C to copy.`
+        );
+      }
+      return { invite: created, copied };
+    } catch (err: any) {
+      pushToast('error', formatFirestoreErrorForUi(err));
+      throw err;
+    }
+  };
+
+  const handleRevokeCompanyInvite = async (token: string): Promise<void> => {
+    if (isDemoMode) return;
+    try {
+      await revokeCompanyInviteInFirestore(activeCompanyCode, token);
+      setCompanyInvites((prev) =>
+        prev.map((inv) =>
+          inv.token === token ? { ...inv, active: false, updatedAt: new Date().toISOString() } : inv
+        )
+      );
+      pushToast('info', 'Company invite link revoked.');
+    } catch (err: any) {
+      pushToast('error', formatFirestoreErrorForUi(err));
+      throw err;
+    }
+  };
+
+  const handleAddCustomRole = async (role: string): Promise<void> => {
+    const clean = role.trim().slice(0, 80);
+    if (!clean) return;
+    await mutateAndRefresh('/api/custom-roles', 'POST', { role: clean });
+  };
 
   const activeSidebarKey: ShellNavKey =
     activeNav === 'assets'
       ? 'assets'
+      : activeNav === 'energy'
+      ? 'energy'
       : activeNav === 'store' || activeNav === 'procurement'
       ? 'store'
       : activeNav === 'alerts' || activeNav === 'maintenance' || activeNav === 'complaints'
@@ -1179,6 +2531,144 @@ function FactoryMaintenanceShell() {
       ? 'settings'
       : 'dashboard';
 
+  const shellBreadcrumbSegments: BreadcrumbSegment[] = (() => {
+    if (activeNav === 'dashboard') {
+      return [{ id: 'dash', label: shellCopy.sidebar.items.dashboard }];
+    }
+    if (activeNav === 'energy') {
+      return [{ id: 'energy', label: shellCopy.sidebar.items.energy }];
+    }
+    if (activeNav === 'assets') {
+      const segs: BreadcrumbSegment[] = [
+        {
+          id: 'assets-root',
+          label: shellCopy.sidebar.items.assets,
+          onClick: () =>
+            navigateAssetFocus({ sectionId: null, machineId: null, componentId: null, sparePartId: null }),
+        },
+      ];
+      const sec = assetFocus?.sectionId
+        ? plantData.sections.find((s) => s.id === assetFocus.sectionId)
+        : assetFocus?.machineId
+        ? plantData.sections.find(
+            (s) => s.id === plantData.machines.find((m) => m.id === assetFocus.machineId)?.sectionId
+          )
+        : undefined;
+      if (sec) {
+        segs.push({
+          id: `sec-${sec.id}`,
+          label: `${sec.code} · ${sec.name}`,
+          onClick: () =>
+            navigateAssetFocus({
+              sectionId: sec.id,
+              machineId: null,
+              componentId: null,
+              sparePartId: null,
+              viewMode: 'folders',
+            }),
+        });
+      }
+      const mch = assetFocus?.machineId
+        ? plantData.machines.find((m) => m.id === assetFocus.machineId)
+        : undefined;
+      if (mch) {
+        segs.push({
+          id: `mch-${mch.id}`,
+          label: `${mch.code} · ${mch.name}`,
+          onClick: () =>
+            navigateAssetFocus({
+              sectionId: mch.sectionId,
+              machineId: mch.id,
+              componentId: null,
+              sparePartId: null,
+              machineSubTab: 'components',
+              viewMode: 'folders',
+            }),
+        });
+      }
+      const cmp = assetFocus?.componentId
+        ? plantData.components.find((c) => c.id === assetFocus.componentId)
+        : undefined;
+      if (cmp) {
+        segs.push({
+          id: `cmp-${cmp.id}`,
+          label: `${cmp.code} · ${cmp.name}`,
+          onClick: () =>
+            navigateAssetFocus({
+              sectionId: mch?.sectionId ?? sec?.id ?? null,
+              machineId: mch?.id ?? cmp.machineId,
+              componentId: cmp.id,
+              sparePartId: null,
+              machineSubTab: 'components',
+              viewMode: 'folders',
+            }),
+        });
+      }
+      const sp = assetFocus?.sparePartId
+        ? plantData.spareParts.find((p) => p.id === assetFocus.sparePartId)
+        : undefined;
+      if (sp) {
+        segs.push({
+          id: `sp-${sp.id}`,
+          label: `${sp.partNumber} · ${sp.name}`,
+        });
+      }
+      return segs;
+    }
+    if (activeNav === 'store' || activeNav === 'procurement') {
+      return [
+        {
+          id: 'spares',
+          label: shellCopy.sidebar.items.store,
+          onClick: () => setActiveNav('store'),
+        },
+        ...(activeNav === 'procurement'
+          ? [{ id: 'proc', label: shellCopy.subBar.procurement }]
+          : []),
+      ];
+    }
+    if (activeNav === 'alerts' || activeNav === 'maintenance' || activeNav === 'complaints') {
+      return [
+        {
+          id: 'alerts',
+          label: shellCopy.sidebar.items.alerts,
+          onClick: () => setActiveNav('alerts'),
+        },
+        ...(activeNav !== 'alerts'
+          ? [{ id: activeNav, label: activeNav === 'maintenance' ? 'PM & Breakdowns' : 'Complaints' }]
+          : []),
+      ];
+    }
+    if (activeNav === 'reports' || activeNav === 'activity' || activeNav === 'documents') {
+      return [
+        {
+          id: 'reports',
+          label: shellCopy.sidebar.items.reports,
+          onClick: () => setActiveNav('reports'),
+        },
+        ...(activeNav !== 'reports'
+          ? [
+              {
+                id: activeNav,
+                label:
+                  activeNav === 'activity'
+                    ? shellCopy.subBar.activityLog
+                    : shellCopy.subBar.documents,
+              },
+            ]
+          : []),
+      ];
+    }
+    return [{ id: 'settings', label: shellCopy.sidebar.items.settings }];
+  })();
+
+  const handleManualRefreshClick = async () => {
+    const ok = await fetchPlantState();
+    if (ok) {
+      pushToast('success', 'Plant data refreshed.');
+    }
+  };
+
   return (
     <div
       className="min-h-screen flex"
@@ -1188,6 +2678,9 @@ function FactoryMaintenanceShell() {
         fontFamily: 'var(--font-body)',
       }}
     >
+      <a href="#main-content" className="skip-to-content">
+        Skip to main content
+      </a>
       {/* Global Alert Banner */}
       {apiError && (
         <div
@@ -1196,9 +2689,24 @@ function FactoryMaintenanceShell() {
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-bold text-xs">Cloud Firestore Sync Error</div>
+            <div className="space-y-1.5 min-w-0">
+              <div className="font-semibold text-xs">Cloud Firestore Sync Error</div>
               <div className="break-words leading-relaxed">{apiError}</div>
+              {isOfflineOrUnavailableError(apiError) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void (async () => {
+                      await retryFirestoreNetwork();
+                      await fetchPlantState();
+                    })();
+                  }}
+                  disabled={syncing}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border border-current/40 hover:bg-black/10 font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {syncing ? 'Retrying...' : 'Retry Connection'}
+                </button>
+              )}
             </div>
           </div>
           <button
@@ -1256,7 +2764,7 @@ function FactoryMaintenanceShell() {
               title="MAINTEX"
             >
               <div
-                className="w-8 h-8 rounded-[6px] border flex items-center justify-center font-bold shrink-0"
+                className="w-8 h-8 rounded-[6px] border flex items-center justify-center font-semibold shrink-0"
                 style={{
                   backgroundColor: 'var(--surface-elevated)',
                   borderColor: 'var(--border)',
@@ -1269,7 +2777,7 @@ function FactoryMaintenanceShell() {
               </div>
               {(!sidebarCollapsed || mobileMenuOpen) && (
                 <span
-                  className="font-bold tracking-tight truncate"
+                  className="font-semibold tracking-tight truncate"
                   style={{
                     fontFamily: 'var(--font-heading)',
                     fontSize: '20px',
@@ -1305,7 +2813,7 @@ function FactoryMaintenanceShell() {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    if (item.id === 'assets') setAssetFocus(null);
+                    if (item.id === 'assets') navigateAssetFocus(null);
                     setActiveNav(item.id);
                     setMobileMenuOpen(false);
                   }}
@@ -1339,12 +2847,12 @@ function FactoryMaintenanceShell() {
         </div>
 
         {/* Bottom Facility Exit Action */}
-        {workspaceProfile.companyCode && (
+        {(workspaceProfile.companyCode || isDemoMode) && (
           <div className="p-2 border-t shrink-0" style={{ borderColor: 'var(--border)' }}>
             <button
               type="button"
               onClick={handleLogoutCompany}
-              title={shellCopy.sidebar.signOutFacility}
+              title={isDemoMode ? shellCopy.topBar.exitDemo : shellCopy.sidebar.signOutFacility}
               className={`w-full flex items-center gap-3 min-h-[44px] rounded-[6px] border cursor-pointer transition-colors hover:border-[var(--critical)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5A524] ${
                 sidebarCollapsed && !mobileMenuOpen ? 'justify-center px-0' : 'px-3'
               }`}
@@ -1358,7 +2866,7 @@ function FactoryMaintenanceShell() {
               <LogOut className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               {(!sidebarCollapsed || mobileMenuOpen) && (
                 <span className="truncate font-medium">
-                  {shellCopy.sidebar.signOutFacility}
+                  {isDemoMode ? shellCopy.topBar.exitDemo : shellCopy.sidebar.signOutFacility}
                 </span>
               )}
             </button>
@@ -1560,48 +3068,6 @@ function FactoryMaintenanceShell() {
                 />
               </button>
 
-              {/* Language Toggle (বাংলা / English) */}
-              <div
-                role="group"
-                aria-label={shellCopy.topBar.languageToggleAria}
-                className="inline-flex items-center p-0.5 rounded-[6px] border h-[36px] lg:h-[38px]"
-                style={{
-                  backgroundColor: 'var(--surface-elevated)',
-                  borderColor: 'var(--border)',
-                }}
-              >
-                <button
-                  type="button"
-                  aria-pressed={language === 'bn'}
-                  onClick={() => setLanguage('bn')}
-                  className="px-1.5 lg:px-2.5 h-[30px] lg:h-[32px] rounded-[4px] font-medium cursor-pointer whitespace-nowrap transition-colors"
-                  style={{
-                    fontSize: '12px',
-                    backgroundColor: language === 'bn' ? 'var(--surface)' : 'transparent',
-                    color: language === 'bn' ? 'var(--text)' : 'var(--text-muted)',
-                    border:
-                      language === 'bn' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                >
-                  বাংলা
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={language === 'en'}
-                  onClick={() => setLanguage('en')}
-                  className="px-1.5 lg:px-2.5 h-[30px] lg:h-[32px] rounded-[4px] font-medium cursor-pointer whitespace-nowrap transition-colors"
-                  style={{
-                    fontSize: '12px',
-                    backgroundColor: language === 'en' ? 'var(--surface)' : 'transparent',
-                    color: language === 'en' ? 'var(--text)' : 'var(--text-muted)',
-                    border:
-                      language === 'en' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                >
-                  English
-                </button>
-              </div>
-
               {/* Theme Toggle (Sun / Moon) */}
               <button
                 type="button"
@@ -1652,14 +3118,14 @@ function FactoryMaintenanceShell() {
                   <Bell className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                   {shellAlertsSummary.count > 0 && (
                     <span
-                      className="mono absolute -top-1.5 -right-1.5 min-w-[20px] h-[18px] px-1 rounded-[4px] font-bold flex items-center justify-center border"
+                      className="mono absolute -top-1.5 -right-1.5 min-w-[20px] h-[18px] px-1 rounded-[4px] font-semibold flex items-center justify-center border"
                       style={{
                         fontSize: '11px',
                         backgroundColor: shellAlertsSummary.hasCritical
                           ? 'var(--critical)'
                           : 'var(--warning)',
                         borderColor: 'var(--surface)',
-                        color: theme === 'dark' ? '#0A0B0D' : '#FFFFFF',
+                        color: 'var(--on-accent)',
                       }}
                     >
                       {shellAlertsSummary.count}
@@ -1677,65 +3143,135 @@ function FactoryMaintenanceShell() {
                     }}
                   >
                     <div
-                      className="px-3.5 py-2.5 border-b flex items-center justify-between"
+                      className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2"
                       style={{
                         backgroundColor: 'var(--surface-elevated)',
                         borderColor: 'var(--border)',
                       }}
                     >
-                      <span
-                        className="font-semibold"
-                        style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
-                      >
-                        {shellCopy.topBar.alertsHeading}
-                      </span>
-                      <span
-                        className="mono font-semibold"
-                        style={{ fontSize: '12px', color: 'var(--text-muted)' }}
-                      >
-                        {shellAlertsSummary.count}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="font-semibold"
+                          style={{ fontSize: 'var(--text-label)', color: 'var(--text)' }}
+                        >
+                          {shellCopy.topBar.alertsHeading}
+                        </span>
+                        <span
+                          className="mono font-semibold px-1.5 py-0.5 rounded-[4px] border text-xs"
+                          style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          {shellAlertsSummary.count}
+                        </span>
+                      </div>
+
+                      {shellAlertsSummary.count > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleClearAllAlerts(shellAlertsSummary.items.map((i) => i.id))
+                          }
+                          title="Mark all notifications as read & stop alerts"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border text-xs font-semibold cursor-pointer transition-colors hover:border-[var(--accent)] hover:text-[var(--text)]"
+                          style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          <CheckCheck className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                          <span>Read All</span>
+                        </button>
+                      )}
                     </div>
 
                     {shellAlertsSummary.items.length === 0 ? (
                       <div
-                        className="p-4 text-center"
+                        className="p-4 text-center space-y-1"
                         style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}
                       >
-                        {shellCopy.topBar.noActiveAlerts}
+                        <div>{shellCopy.topBar.noActiveAlerts}</div>
+                        {clearedAlertIds.length > 0 && (
+                          <div className="text-xs text-[var(--text-muted)]">
+                            {clearedAlertIds.length} alert{clearedAlertIds.length === 1 ? '' : 's'} silenced.
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="divide-y max-h-72 overflow-y-auto" style={{ borderColor: 'var(--border)' }}>
                         {shellAlertsSummary.items.slice(0, 5).map((item) => (
-                          <button
+                          <div
                             key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setAlertsDropdownOpen(false);
-                              setActiveNav('alerts');
-                            }}
-                            className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--surface-elevated)] transition-colors cursor-pointer"
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-[var(--surface-elevated)] transition-colors"
                           >
-                            <div
-                              className="font-semibold truncate"
-                              style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAlertsDropdownOpen(false);
+                                if (item.machineId) {
+                                  openMachineFolder(item.machineId, item.componentId);
+                                } else {
+                                  setActiveNav('alerts');
+                                }
+                              }}
+                              className="min-w-0 flex-1 text-left cursor-pointer"
                             >
-                              {item.title}
-                            </div>
-                            <div
-                              className="mono mt-0.5"
+                              <div
+                                className="font-semibold truncate"
+                                style={{ fontSize: 'var(--text-sm)', color: 'var(--text)' }}
+                              >
+                                {item.title}
+                              </div>
+                              <div
+                                className="mono mt-0.5"
+                                style={{
+                                  fontSize: '12px',
+                                  color:
+                                    item.severity === 'critical'
+                                      ? 'var(--critical)'
+                                      : 'var(--warning)',
+                                }}
+                              >
+                                {item.subtitle}
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleClearAlert(item.id);
+                              }}
+                              title="Stop this alert"
+                              className="inline-flex items-center justify-center w-7 h-7 rounded-[4px] border cursor-pointer hover:border-[var(--critical)] text-[var(--text-muted)] hover:text-[var(--critical)] shrink-0 transition-colors"
                               style={{
-                                fontSize: '12px',
-                                color:
-                                  item.severity === 'critical'
-                                    ? 'var(--critical)'
-                                    : 'var(--warning)',
+                                backgroundColor: 'var(--surface)',
+                                borderColor: 'var(--border)',
                               }}
                             >
-                              {item.subtitle}
-                            </div>
-                          </button>
+                              <BellOff className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
                         ))}
+                      </div>
+                    )}
+
+                    {clearedAlertIds.length > 0 && (
+                      <div
+                        className="px-3 py-1.5 border-t text-xs flex items-center justify-between text-[var(--text-muted)]"
+                        style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}
+                      >
+                        <span>{clearedAlertIds.length} alert{clearedAlertIds.length === 1 ? '' : 's'} silenced</span>
+                        <button
+                          type="button"
+                          onClick={handleRestoreAllAlerts}
+                          className="text-[var(--accent-text)] font-semibold hover:underline cursor-pointer"
+                        >
+                          Restore All
+                        </button>
                       </div>
                     )}
 
@@ -1774,7 +3310,7 @@ function FactoryMaintenanceShell() {
                 }}
                 aria-label={shellCopy.topBar.accountMenuAria}
                 title={user?.email || currentActiveRole}
-                className="mono inline-flex items-center justify-center w-[36px] h-[36px] lg:w-[38px] lg:h-[38px] rounded-[6px] border font-bold cursor-pointer transition-colors hover:border-[var(--accent)]"
+                className="mono inline-flex items-center justify-center w-[36px] h-[36px] lg:w-[38px] lg:h-[38px] rounded-[6px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)]"
                 style={{
                   backgroundColor: 'var(--surface)',
                   borderColor: 'var(--border)',
@@ -1788,43 +3324,101 @@ function FactoryMaintenanceShell() {
           </div>
         </header>
 
-        {/* Unauthenticated / Local-Only Session Warning Banner */}
-        {!isFirebaseAuthenticated && (
-          <div
-            className="no-print border-b"
-            style={{
-              backgroundColor: 'var(--surface-elevated)',
-              borderColor: 'var(--border)',
-              color: 'var(--text)',
-            }}
-          >
-            <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <Lock
-                  className="w-4 h-4 shrink-0"
-                  strokeWidth={1.75}
-                  style={{ color: 'var(--warning)' }}
-                />
-                <span>
-                  <strong>Local Preview Only:</strong> Google Sign-In is not active, so changes are saved locally only.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  signInWithGoogleAccountSelector(user?.email || undefined, workspaceProfile)
-                }
-                className="px-3.5 min-h-[36px] rounded-[6px] font-semibold text-xs shrink-0 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--on-accent)',
-                }}
-              >
-                Verify Google Sign-In
-              </button>
-            </div>
+        {/* Unified Slim Context Bar: Breadcrumb + Session Mode + Last Updated & Refresh */}
+        <div
+          className="no-print border-b"
+          style={{
+            backgroundColor: 'var(--bg)',
+            borderColor: 'var(--border)',
+          }}
+        >
+          <div className="max-w-[1440px] mx-auto px-4 lg:px-6 py-1">
+            <BreadcrumbBar
+              flat
+              companyLabel={`${activeCompanyCode}`}
+              segments={shellBreadcrumbSegments}
+              onBack={handleGoBack}
+              onHome={() => {
+                navigateAssetFocus(null);
+                setActiveNav('dashboard');
+              }}
+              rightSlot={
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isDemoMode && (
+                    <div className="flex items-center gap-2 pr-2.5 border-r border-[var(--border-color)]">
+                      <span className="px-1.5 py-0.5 rounded-[4px] font-mono-tech font-semibold text-xs cmms-badge-info">
+                        {shellCopy.topBar.demoReadOnlyBadge}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsDemoMode(false);
+                          setPlantData(INITIAL_EMPTY_STATE);
+                        }}
+                        className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap min-h-[32px] px-1"
+                      >
+                        {shellCopy.topBar.signInToEdit}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleLogoutCompany}
+                        className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap min-h-[32px] px-1"
+                      >
+                        {shellCopy.topBar.exitDemo}
+                      </button>
+                    </div>
+                  )}
+
+                  {!isDemoMode && !isFirebaseAuthenticated && (
+                    <div className="flex items-center gap-2 pr-2.5 border-r border-[var(--border-color)]">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--warning)]">
+                        <Lock className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                        <span>Local only</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          signInWithGoogleAccountSelector(user?.email || undefined, workspaceProfile)
+                        }
+                        className="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap min-h-[32px] px-1"
+                      >
+                        Sign in
+                      </button>
+                    </div>
+                  )}
+
+                  <span
+                    className="mono text-[12px] text-[var(--text-muted)] whitespace-nowrap"
+                    title={lastRefreshedAt.toLocaleString()}
+                  >
+                    {shellCopy.topBar.lastUpdatedLabel}:{' '}
+                    <span className="text-[var(--text-primary)] font-semibold">
+                      {lastRefreshedAt.toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleManualRefreshClick}
+                    disabled={syncing}
+                    title={shellCopy.topBar.refreshLabel}
+                    aria-label={shellCopy.topBar.refreshLabel}
+                    className="inline-flex items-center gap-1.5 px-2.5 min-h-[32px] rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="hidden sm:inline">{shellCopy.topBar.refreshLabel}</span>
+                  </button>
+                </div>
+              }
+            />
           </div>
-        )}
+        </div>
 
         {/* Global Broadcast Announcements */}
         {(plantData.globalAnnouncements || []).length > 0 && (
@@ -1844,10 +3438,10 @@ function FactoryMaintenanceShell() {
                   <div className="flex items-center gap-2 min-w-0">
                     <Megaphone className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                     <span className="break-words">
-                      <strong className="font-bold">{notice.title}:</strong> {notice.message}
+                      <strong className="font-semibold">{notice.title}:</strong> {notice.message}
                     </span>
                   </div>
-                  <span className="mono text-[11px] font-semibold shrink-0">
+                  <span className="mono text-xs font-semibold shrink-0">
                     {notice.targetCompanyCode}
                   </span>
                 </div>
@@ -1857,12 +3451,16 @@ function FactoryMaintenanceShell() {
         )}
 
         {/* Active Screen Viewport */}
-        <main className="flex-1 w-full max-w-[1440px] mx-auto p-3.5 sm:p-4 lg:p-5">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 md:pb-8 outline-none"
+        >
           {/* Official Print Header (Shown only during actual printing) */}
           <div className="print-only mb-6 pb-4 border-b-2 border-slate-800 text-black">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-lg font-bold uppercase tracking-wider text-black">
+                <div className="text-lg font-semibold text-black">
                   {activeCompanyName} ({activeCompanyCode})
                 </div>
                 <div className="text-xs text-slate-700 font-mono">
@@ -1878,14 +3476,19 @@ function FactoryMaintenanceShell() {
             </div>
           </div>
 
+          {syncing && plantData.machines.length === 0 && !isDemoMode ? (
+            <SkeletonDashboard />
+          ) : (
+            <React.Suspense fallback={<SkeletonDashboard />}>
+
           {activeNav === 'dashboard' && (
             <DashboardScreen
-              data={plantData}
+              data={sectionScopedPlantData}
               language={language}
               companyName={activeCompanyName}
-              companyCode={activeCompanyCode}
+              isSectionScoped={isCurrentUserSectionScoped}
               onNavigate={(sec) => {
-                if (sec === 'assets') setAssetFocus(null);
+                if (sec === 'assets') navigateAssetFocus(null);
                 setActiveNav(sec);
               }}
               onOpenMachineFolder={openMachineFolder}
@@ -1903,8 +3506,9 @@ function FactoryMaintenanceShell() {
               data={plantData}
               companyName={activeCompanyName}
               companyCode={activeCompanyCode}
-              initialFocus={assetFocus}
-              onClearInitialFocus={() => setAssetFocus(null)}
+              initialFocus={pendingAssetFocus}
+              onFocusChange={handleAssetFocusChange}
+              onClearInitialFocus={handleClearPendingAssetFocus}
               onNavigate={(sec) => setActiveNav(sec)}
               onCreateSection={(p) => mutateAndRefresh('/api/sections', 'POST', p)}
               onUpdateSection={(id, p) => mutateAndRefresh(`/api/sections/${id}`, 'PATCH', p)}
@@ -1912,18 +3516,38 @@ function FactoryMaintenanceShell() {
               onCreateMachine={(p) => mutateAndRefresh('/api/machines', 'POST', p)}
               onUpdateMachine={(id, p) => mutateAndRefresh(`/api/machines/${id}`, 'PATCH', p)}
               onDeleteMachine={(id) => mutateAndRefresh(`/api/machines/${id}`, 'DELETE', {})}
+              onDuplicateMachine={(id, p) =>
+                mutateAndRefreshWithState(`/api/machines/${id}/duplicate`, 'POST', p)
+              }
               onUpdateRunningHours={(id, operatingHours) =>
                 mutateAndRefresh(`/api/machines/${id}/running-hours`, 'PATCH', { operatingHours })
               }
               onToggleMachineStatus={(id, status) =>
                 mutateAndRefresh(`/api/machines/${id}/status`, 'PATCH', { status })
               }
-              onCreateComponent={(p) => mutateAndRefresh('/api/components', 'POST', p)}
+              onCreateComponent={(p) => mutateAndRefreshWithState('/api/components', 'POST', p)}
               onUpdateComponent={(id, p) => mutateAndRefresh(`/api/components/${id}`, 'PATCH', p)}
               onDeleteComponent={(id) => mutateAndRefresh(`/api/components/${id}`, 'DELETE', {})}
-              onCreateSparePart={(p) => mutateAndRefresh('/api/spare-parts', 'POST', p)}
+              onResetComponentLifetime={(id, p) =>
+                mutateAndRefresh(`/api/components/${id}/reset-lifetime`, 'POST', p)
+              }
+              onMoveComponent={(id, direction) =>
+                mutateAndRefresh(`/api/components/${id}/move`, 'POST', { direction })
+              }
+              onCreateSparePart={(p) => mutateAndRefreshWithState('/api/spare-parts', 'POST', p)}
               onUpdateSparePart={(id, p) => mutateAndRefresh(`/api/spare-parts/${id}`, 'PATCH', p)}
               onDeleteSparePart={(id) => mutateAndRefresh(`/api/spare-parts/${id}`, 'DELETE', {})}
+              onResetSparePartLifetime={(id, p) =>
+                mutateAndRefresh(`/api/spare-parts/${id}/reset-lifetime`, 'POST', p)
+              }
+              onMoveSparePart={(id, direction, opts) =>
+                mutateAndRefresh(`/api/spare-parts/${id}/move`, 'POST', {
+                  direction,
+                  scope: opts?.scope,
+                  componentId: opts?.componentId ?? null,
+                  machineId: opts?.machineId ?? null,
+                })
+              }
               onCreatePreventiveSchedule={(p) =>
                 mutateAndRefresh('/api/preventive-schedules', 'POST', p)
               }
@@ -1936,6 +3560,36 @@ function FactoryMaintenanceShell() {
               onCompletePreventiveSchedule={(id, p) =>
                 mutateAndRefresh(`/api/preventive-schedules/${id}/complete`, 'POST', p)
               }
+              onCreateHistoryEntry={(p) => mutateAndRefresh('/api/machine-history', 'POST', p)}
+              onUpdateHistoryEntry={(id, p) =>
+                mutateAndRefresh(`/api/machine-history/${id}`, 'PATCH', p)
+              }
+              onDeleteHistoryEntry={(id) =>
+                mutateAndRefresh(`/api/machine-history/${id}`, 'DELETE', {})
+              }
+              authedFetch={authedFetch}
+              currentUser={plantData.currentUser}
+              isCompanyAdmin={isCompanyAdmin}
+              isCompanyOwner={isCompanyOwner}
+              onCopySectionInviteLink={handleCopySectionInviteLink}
+              quickAddRequest={quickAddRequest}
+              onConsumeQuickAddRequest={() => setQuickAddRequest(null)}
+              onViewOnlyChange={setIsViewingReadOnlySection}
+              onRegisterBack={handleRegisterScreenBack}
+              isDemoMode={isDemoMode}
+              onToast={pushToast}
+            />
+          )}
+
+          {activeNav === 'energy' && (
+            <EnergyReportsScreen
+              data={sectionScopedPlantData}
+              companyCode={activeCompanyCode}
+              isDemoMode={isDemoMode}
+              isCompanyAdmin={isCompanyAdmin}
+              isSectionScoped={isCurrentUserSectionScoped}
+              onOpenAssets={() => setActiveNav('assets')}
+              onToast={pushToast}
             />
           )}
 
@@ -1944,10 +3598,15 @@ function FactoryMaintenanceShell() {
             activeNav === 'complaints') && (
             <AlertsScreen
               key={activeNav}
-              data={plantData}
+              data={sectionScopedPlantData}
               language={language}
               companyName={activeCompanyName}
               companyCode={activeCompanyCode}
+              clearedAlertIds={clearedAlertIds}
+              onClearAlert={handleClearAlert}
+              onRestoreAlert={handleRestoreAlert}
+              onClearAllAlerts={handleClearAllAlerts}
+              onRestoreAllAlerts={handleRestoreAllAlerts}
               initialView={
                 activeNav === 'complaints'
                   ? 'complaints'
@@ -1999,24 +3658,21 @@ function FactoryMaintenanceShell() {
           )}
 
           {(activeNav === 'store' || activeNav === 'procurement') && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               <div
-                className="inline-flex items-center p-1 rounded-[6px] border"
-                style={{
-                  backgroundColor: 'var(--surface-elevated)',
-                  borderColor: 'var(--border)',
-                }}
+                className="flex items-center gap-6 border-b overflow-x-auto no-scrollbar"
+                style={{ borderColor: 'var(--border)' }}
               >
                 <button
                   type="button"
                   onClick={() => setActiveNav('store')}
-                  className="px-3 min-h-[36px] rounded-[4px] font-semibold cursor-pointer"
+                  className="py-2.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors -mb-px min-h-[44px]"
                   style={{
-                    fontSize: 'var(--text-label)',
-                    backgroundColor: activeNav === 'store' ? 'var(--surface)' : 'transparent',
                     color: activeNav === 'store' ? 'var(--text)' : 'var(--text-muted)',
-                    border:
-                      activeNav === 'store' ? '1px solid var(--border)' : '1px solid transparent',
+                    borderBottom:
+                      activeNav === 'store'
+                        ? '2px solid var(--accent)'
+                        : '2px solid transparent',
                   }}
                 >
                   {shellCopy.subBar.sparePartsInventory}
@@ -2024,16 +3680,13 @@ function FactoryMaintenanceShell() {
                 <button
                   type="button"
                   onClick={() => setActiveNav('procurement')}
-                  className="px-3 min-h-[36px] rounded-[4px] font-semibold cursor-pointer"
+                  className="py-2.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors -mb-px min-h-[44px]"
                   style={{
-                    fontSize: 'var(--text-label)',
-                    backgroundColor:
-                      activeNav === 'procurement' ? 'var(--surface)' : 'transparent',
                     color: activeNav === 'procurement' ? 'var(--text)' : 'var(--text-muted)',
-                    border:
+                    borderBottom:
                       activeNav === 'procurement'
-                        ? '1px solid var(--border)'
-                        : '1px solid transparent',
+                        ? '2px solid var(--accent)'
+                        : '2px solid transparent',
                   }}
                 >
                   {shellCopy.subBar.procurement}
@@ -2049,8 +3702,8 @@ function FactoryMaintenanceShell() {
                   onOpenMachineFolder={openMachineFolder}
                   onIssueStock={(p) => mutateAndRefresh('/api/store/issue', 'POST', p)}
                   onReceiveStock={(p) => mutateAndRefresh('/api/store/receive', 'POST', p)}
-                  onCreateComponent={(p) => mutateAndRefresh('/api/components', 'POST', p)}
-                  onCreateSparePart={(p) => mutateAndRefresh('/api/spare-parts', 'POST', p)}
+                  onCreateComponent={(p) => mutateAndRefreshWithState('/api/components', 'POST', p)}
+                  onCreateSparePart={(p) => mutateAndRefreshWithState('/api/spare-parts', 'POST', p)}
                   authedFetch={authedFetch}
                 />
               ) : (
@@ -2073,13 +3726,10 @@ function FactoryMaintenanceShell() {
           {(activeNav === 'reports' ||
             activeNav === 'activity' ||
             activeNav === 'documents') && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               <div
-                className="inline-flex items-center p-1 rounded-[6px] border overflow-x-auto no-scrollbar max-w-full"
-                style={{
-                  backgroundColor: 'var(--surface-elevated)',
-                  borderColor: 'var(--border)',
-                }}
+                className="flex items-center gap-6 border-b overflow-x-auto no-scrollbar"
+                style={{ borderColor: 'var(--border)' }}
               >
                 {(
                   [
@@ -2094,12 +3744,12 @@ function FactoryMaintenanceShell() {
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveNav(tab.id)}
-                      className="px-3 min-h-[36px] rounded-[4px] font-semibold whitespace-nowrap cursor-pointer"
+                      className="py-2.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors -mb-px min-h-[44px]"
                       style={{
-                        fontSize: 'var(--text-label)',
-                        backgroundColor: active ? 'var(--surface)' : 'transparent',
                         color: active ? 'var(--text)' : 'var(--text-muted)',
-                        border: active ? '1px solid var(--border)' : '1px solid transparent',
+                        borderBottom: active
+                          ? '2px solid var(--accent)'
+                          : '2px solid transparent',
                       }}
                     >
                       {tab.label}
@@ -2147,7 +3797,7 @@ function FactoryMaintenanceShell() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h1
-                    className="font-bold tracking-tight"
+                    className="font-semibold tracking-tight"
                     style={{
                       fontFamily: 'var(--font-heading)',
                       fontSize: 'var(--text-h2)',
@@ -2164,11 +3814,8 @@ function FactoryMaintenanceShell() {
               </div>
 
               <div
-                className="inline-flex items-center p-1 rounded-[6px] border overflow-x-auto no-scrollbar max-w-full"
-                style={{
-                  backgroundColor: 'var(--surface-elevated)',
-                  borderColor: 'var(--border)',
-                }}
+                className="flex items-center gap-6 border-b overflow-x-auto no-scrollbar"
+                style={{ borderColor: 'var(--border)' }}
               >
                 {(
                   [
@@ -2192,12 +3839,12 @@ function FactoryMaintenanceShell() {
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveNav(tab.id)}
-                      className="px-3 min-h-[36px] rounded-[4px] font-semibold whitespace-nowrap cursor-pointer"
+                      className="py-2.5 text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors -mb-px min-h-[44px]"
                       style={{
-                        fontSize: 'var(--text-label)',
-                        backgroundColor: active ? 'var(--surface)' : 'transparent',
                         color: active ? 'var(--text)' : 'var(--text-muted)',
-                        border: active ? '1px solid var(--border)' : '1px solid transparent',
+                        borderBottom: active
+                          ? '2px solid var(--accent)'
+                          : '2px solid transparent',
                       }}
                     >
                       {tab.label}
@@ -2207,160 +3854,287 @@ function FactoryMaintenanceShell() {
               </div>
 
               {activeNav === 'settings' && (
-                <div
-                  className="rounded-[6px] border p-5 sm:p-6 space-y-5"
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  <div
-                    className="font-bold"
-                    style={{ fontSize: 'var(--text-base)', color: 'var(--text)' }}
+                <div className="space-y-6">
+                  {/* 1. Workspace Identity (Flat hairline-divided definition grid) */}
+                  <section
+                    className="rounded-[6px] border overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                    }}
                   >
-                    {shellCopy.settingsScreen.facilityCardTitle}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div
-                      className="p-3.5 rounded-[6px] border"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                      }}
+                      className="px-5 py-4 border-b flex items-center justify-between gap-2"
+                      style={{ borderColor: 'var(--border)' }}
                     >
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {shellCopy.settingsScreen.companyNameLabel}
-                      </div>
-                      <div className="font-semibold mt-1 truncate" style={{ color: 'var(--text)' }}>
-                        {activeCompanyName}
-                      </div>
-                    </div>
-                    <div
-                      className="p-3.5 rounded-[6px] border"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                      }}
-                    >
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {shellCopy.settingsScreen.companyCodeLabel}
-                      </div>
-                      <div
-                        className="mono font-semibold mt-1 truncate"
-                        style={{ color: 'var(--accent)' }}
+                      <h2
+                        className="font-semibold"
+                        style={{ fontSize: 'var(--text-base)', color: 'var(--text)' }}
                       >
+                        {shellCopy.settingsScreen.facilityCardTitle}
+                      </h2>
+                      <span className="mono text-xs font-semibold" style={{ color: 'var(--accent)' }}>
                         {activeCompanyCode}
-                      </div>
+                      </span>
                     </div>
+
                     <div
-                      className="p-3.5 rounded-[6px] border"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                      }}
+                      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x"
+                      style={{ borderColor: 'var(--border)' }}
                     >
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {shellCopy.settingsScreen.activeRoleLabel}
+                      <div className="p-5">
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {shellCopy.settingsScreen.companyNameLabel}
+                        </div>
+                        <div className="font-semibold mt-1.5 truncate" style={{ color: 'var(--text)' }}>
+                          {activeCompanyName}
+                        </div>
                       </div>
-                      <div className="font-semibold mt-1 truncate" style={{ color: 'var(--text)' }}>
-                        {currentActiveRole}
+                      <div className="p-5">
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {shellCopy.settingsScreen.companyCodeLabel}
+                        </div>
+                        <div
+                          className="mono font-semibold mt-1.5 truncate"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          {activeCompanyCode}
+                        </div>
+                      </div>
+                      <div className="p-5">
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {shellCopy.settingsScreen.activeRoleLabel}
+                        </div>
+                        <div className="font-semibold mt-1.5 truncate" style={{ color: 'var(--text)' }}>
+                          {currentActiveRole}
+                        </div>
+                      </div>
+                      <div className="p-5">
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {shellCopy.settingsScreen.activeShiftLabel}
+                        </div>
+                        <div className="mono font-semibold mt-1.5 truncate" style={{ color: 'var(--text)' }}>
+                          {currentActiveShift}
+                        </div>
                       </div>
                     </div>
+
                     <div
-                      className="p-3.5 rounded-[6px] border"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                      }}
+                      className="px-5 py-4 border-t flex flex-wrap items-center gap-3"
+                      style={{ borderColor: 'var(--border)' }}
                     >
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {shellCopy.settingsScreen.activeShiftLabel}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalCompanyName(workspaceProfile.companyName);
+                          setModalCompanyCode(workspaceProfile.companyCode);
+                          initModalRole(currentActiveRole);
+                          setModalShift(workspaceProfile.selectedShift);
+                          setShowCompanyModal(true);
+                        }}
+                        className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)]"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text)',
+                          fontSize: 'var(--text-sm)',
+                        }}
+                      >
+                        <Building2 className="w-4 h-4" strokeWidth={1.75} />
+                        <span>{shellCopy.settingsScreen.switchFacilityBtn}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleManualBackupSync}
+                        disabled={syncing}
+                        className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)]"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text)',
+                          fontSize: 'var(--text-sm)',
+                        }}
+                      >
+                        {syncing ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.75} />
+                        ) : (
+                          <CloudUpload className="w-4 h-4" strokeWidth={1.75} />
+                        )}
+                        <span>{shellCopy.settingsScreen.syncCloudBtn}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScreenshotTarget({
+                            companyName: workspaceProfile.companyName,
+                            companyCode: workspaceProfile.companyCode,
+                          });
+                          setShowScreenshotModal(true);
+                        }}
+                        className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer transition-colors hover:border-[var(--accent)]"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text)',
+                          fontSize: 'var(--text-sm)',
+                        }}
+                      >
+                        <Camera className="w-4 h-4" strokeWidth={1.75} />
+                        <span>{shellCopy.settingsScreen.accessCardBtn}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleLogoutCompany}
+                        className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer ml-auto transition-colors hover:opacity-85"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          borderColor: 'var(--critical)',
+                          color: 'var(--critical)',
+                          fontSize: 'var(--text-sm)',
+                        }}
+                      >
+                        <LogOut className="w-4 h-4" strokeWidth={1.75} />
+                        <span>{shellCopy.settingsScreen.logoutFacilityBtn}</span>
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* 2. Display & Language Preferences */}
+                  <section
+                    className="rounded-[6px] border overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <div
+                      className="px-5 py-4 border-b"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      <h2
+                        className="font-semibold"
+                        style={{ fontSize: 'var(--text-base)', color: 'var(--text)' }}
+                      >
+                        Display &amp; Regional Preferences
+                      </h2>
+                      <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        Configure control-room contrast mode and interface language.
+                      </p>
+                    </div>
+
+                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                      <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                            Appearance Theme
+                          </div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            Night Shift for low-light control rooms; Daylight for high-glare plant floors.
+                          </div>
+                        </div>
+                        <div
+                          role="group"
+                          aria-label="Theme selection"
+                          className="inline-flex items-center p-0.5 rounded-[6px] border shrink-0 self-start sm:self-auto"
+                          style={{
+                            backgroundColor: 'var(--surface-elevated)',
+                            borderColor: 'var(--border)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={theme === 'dark'}
+                            onClick={() => setTheme('dark')}
+                            className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-[4px] text-xs font-semibold cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: theme === 'dark' ? 'var(--surface)' : 'transparent',
+                              color: theme === 'dark' ? 'var(--text)' : 'var(--text-muted)',
+                              border:
+                                theme === 'dark'
+                                  ? '1px solid var(--border)'
+                                  : '1px solid transparent',
+                            }}
+                          >
+                            <Moon className="w-3.5 h-3.5" strokeWidth={1.75} />
+                            <span>Night Shift</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={theme === 'light'}
+                            onClick={() => setTheme('light')}
+                            className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-[4px] text-xs font-semibold cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: theme === 'light' ? 'var(--surface)' : 'transparent',
+                              color: theme === 'light' ? 'var(--text)' : 'var(--text-muted)',
+                              border:
+                                theme === 'light'
+                                  ? '1px solid var(--border)'
+                                  : '1px solid transparent',
+                            }}
+                          >
+                            <Sun className="w-3.5 h-3.5" strokeWidth={1.75} />
+                            <span>Daylight</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="mono font-semibold mt-1 truncate" style={{ color: 'var(--text)' }}>
-                        {currentActiveShift}
+
+                      <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                            Interface Language
+                          </div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            Default is clean English across all modules; switch to Bengali if preferred.
+                          </div>
+                        </div>
+                        <div
+                          role="group"
+                          aria-label={shellCopy.topBar.languageToggleAria}
+                          className="inline-flex items-center p-0.5 rounded-[6px] border shrink-0 self-start sm:self-auto"
+                          style={{
+                            backgroundColor: 'var(--surface-elevated)',
+                            borderColor: 'var(--border)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={language === 'en'}
+                            onClick={() => setLanguage('en')}
+                            className="px-3 min-h-[36px] rounded-[4px] text-xs font-semibold cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: language === 'en' ? 'var(--surface)' : 'transparent',
+                              color: language === 'en' ? 'var(--text)' : 'var(--text-muted)',
+                              border:
+                                language === 'en'
+                                  ? '1px solid var(--border)'
+                                  : '1px solid transparent',
+                            }}
+                          >
+                            English
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={language === 'bn'}
+                            onClick={() => setLanguage('bn')}
+                            className="px-3 min-h-[36px] rounded-[4px] text-xs font-semibold cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: language === 'bn' ? 'var(--surface)' : 'transparent',
+                              color: language === 'bn' ? 'var(--text)' : 'var(--text-muted)',
+                              border:
+                                language === 'bn'
+                                  ? '1px solid var(--border)'
+                                  : '1px solid transparent',
+                            }}
+                          >
+                            Bengali
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModalCompanyName(workspaceProfile.companyName);
-                        setModalCompanyCode(workspaceProfile.companyCode);
-                        initModalRole(currentActiveRole);
-                        setModalShift(workspaceProfile.selectedShift);
-                        setShowCompanyModal(true);
-                      }}
-                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                        fontSize: 'var(--text-sm)',
-                      }}
-                    >
-                      <Building2 className="w-4 h-4" strokeWidth={1.75} />
-                      <span>{shellCopy.settingsScreen.switchFacilityBtn}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleManualBackupSync}
-                      disabled={syncing}
-                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                        fontSize: 'var(--text-sm)',
-                      }}
-                    >
-                      {syncing ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.75} />
-                      ) : (
-                        <CloudUpload className="w-4 h-4" strokeWidth={1.75} />
-                      )}
-                      <span>{shellCopy.settingsScreen.syncCloudBtn}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setScreenshotTarget({
-                          companyName: workspaceProfile.companyName,
-                          companyCode: workspaceProfile.companyCode,
-                        });
-                        setShowScreenshotModal(true);
-                      }}
-                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                        fontSize: 'var(--text-sm)',
-                      }}
-                    >
-                      <Camera className="w-4 h-4" strokeWidth={1.75} />
-                      <span>{shellCopy.settingsScreen.accessCardBtn}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleLogoutCompany}
-                      className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-[6px] border font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--surface-elevated)',
-                        borderColor: 'var(--critical)',
-                        color: 'var(--critical)',
-                        fontSize: 'var(--text-sm)',
-                      }}
-                    >
-                      <LogOut className="w-4 h-4" strokeWidth={1.75} />
-                      <span>{shellCopy.settingsScreen.logoutFacilityBtn}</span>
-                    </button>
-                  </div>
+                  </section>
                 </div>
               )}
 
@@ -2370,18 +4144,39 @@ function FactoryMaintenanceShell() {
                   currentCompanyName={activeCompanyName}
                   currentCompanyCode={activeCompanyCode}
                   currentRole={currentActiveRole}
+                  isCompanyAdmin={isCompanyAdmin}
+                  sectionInvites={sectionInvites}
+                  onCreateSectionInvite={handleCreateSectionInvite}
+                  onRevokeSectionInvite={handleRevokeSectionInvite}
+                  companyInvites={companyInvites}
+                  onCreateCompanyInvite={handleCreateCompanyInvite}
+                  onRevokeCompanyInvite={handleRevokeCompanyInvite}
+                  onAddCustomRole={handleAddCustomRole}
                   onNavigate={(sec) => setActiveNav(sec)}
                   onOpenSectionFolder={openSectionFolder}
-                  onUpdateUserRole={(userId, role, departmentId, shift, rlsPolicyLevel) =>
+                  onUpdateUserRole={(
+                    userId,
+                    role,
+                    departmentId,
+                    shift,
+                    rlsPolicyLevel,
+                    assignedSectionIds
+                  ) =>
                     mutateAndRefresh(`/api/users/${userId}/role`, 'PATCH', {
                       role,
                       departmentId,
                       shift,
                       rlsPolicyLevel,
+                      ...(assignedSectionIds !== undefined ? { assignedSectionIds } : {}),
                     })
                   }
-                  onSwitchOwnRole={(role, shift) => handleSwitchProfileAndRole({ role, shift })}
+                  onSwitchOwnRole={(role, shift) =>
+                    handleSwitchProfileAndRole({ role, shift, explicitRoleChange: true })
+                  }
                   onCreateDepartment={(p) => mutateAndRefresh('/api/departments', 'POST', p)}
+                  onUpdateDepartmentSections={(departmentId, p) =>
+                    mutateAndRefresh(`/api/departments/${departmentId}/sections`, 'POST', p)
+                  }
                   onOpenCompanyModal={() => {
                     setModalCompanyName(workspaceProfile.companyName);
                     setModalCompanyCode(workspaceProfile.companyCode);
@@ -2465,12 +4260,160 @@ function FactoryMaintenanceShell() {
                   onRefreshGlobalState={async () => {
                     await fetchPlantState();
                   }}
+                  onNotify={pushToast}
                 />
               )}
             </div>
           )}
+            </React.Suspense>
+          )}
         </main>
       </div>
+
+      {/* Mobile Sticky Bottom-Right FAB (56x56px asset hierarchy quick-add) */}
+      {!(activeSidebarKey === 'assets' && isViewingReadOnlySection) && (
+        <button
+          type="button"
+          onClick={() => {
+            if (activeSidebarKey === 'assets') {
+              setQuickAddRequest({ seq: Date.now() });
+            } else {
+              setShowMobileQuickAddModal(true);
+            }
+          }}
+          aria-label="Quick create in asset hierarchy"
+          title="Add Section, Machine, Component or Spare Part"
+          className="md:hidden no-print fixed bottom-[60px] right-4 z-40 w-[56px] h-[56px] rounded-[6px] flex items-center justify-center border border-[var(--border-color)] cursor-pointer"
+          style={{
+            backgroundColor: 'var(--accent)',
+            color: 'var(--on-accent)',
+          }}
+        >
+          <Plus className="w-6 h-6" strokeWidth={2.25} />
+        </button>
+      )}
+
+      {/* Mobile Quick Create Hierarchy Picker */}
+      <ModalShell
+        isOpen={showMobileQuickAddModal}
+        onClose={() => setShowMobileQuickAddModal(false)}
+        title="Quick Create in Hierarchy"
+        subtitle="Choose what to add under your plant structure"
+        maxWidthClass="max-w-sm"
+      >
+        <div className="grid grid-cols-1 gap-2.5">
+          {(
+            [
+              {
+                type: 'section' as AssetQuickAddType,
+                label: 'New Section',
+                desc: 'Add a top-level plant floor or bay section',
+                icon: Layers,
+                hidden: Boolean(
+                  !isCompanyAdmin &&
+                    plantData.currentUser?.assignedSectionIds &&
+                    plantData.currentUser.assignedSectionIds.length > 0
+                ),
+              },
+              {
+                type: 'machine' as AssetQuickAddType,
+                label: 'New Machine / Engine',
+                desc: 'Register a machine or engine under a section',
+                icon: Cpu,
+                hidden: false,
+              },
+              {
+                type: 'component' as AssetQuickAddType,
+                label: 'New Component',
+                desc: 'Add a sub-assembly under a machine or engine',
+                icon: Settings2,
+                hidden: false,
+              },
+              {
+                type: 'spare_part' as AssetQuickAddType,
+                label: 'New Spare Part',
+                desc: 'Add a spare part under a machine or component',
+                icon: Wrench,
+                hidden: false,
+              },
+            ] as const
+          )
+            .filter((item) => !item.hidden)
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.type}
+                  type="button"
+                  onClick={() => {
+                    setShowMobileQuickAddModal(false);
+                    setActiveNav('assets');
+                    setQuickAddRequest({ seq: Date.now(), type: item.type });
+                  }}
+                  className="w-full p-3.5 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-primary)] hover:border-[var(--accent-color)] hover:bg-[var(--bg-secondary)] flex items-center gap-3 text-left transition-colors cursor-pointer"
+                >
+                  <span className="w-9 h-9 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-[var(--text-heading)]">
+                      {item.label}
+                    </span>
+                    <span className="block text-xs text-[var(--text-secondary)]">
+                      {item.desc}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+        </div>
+      </ModalShell>
+
+      {/* Mobile Bottom Tab Bar (6 items, 48px tall) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden no-print fixed bottom-0 inset-x-0 z-40 h-[48px] border-t grid grid-cols-6"
+        style={{
+          backgroundColor: 'var(--surface)',
+          borderColor: 'var(--border)',
+        }}
+      >
+        {(
+          [
+            { id: 'dashboard', icon: LayoutDashboard, label: 'Home' },
+            { id: 'assets', icon: Cpu, label: shellCopy.sidebar.items.assets },
+            { id: 'energy', icon: Zap, label: 'Energy' },
+            { id: 'store', icon: Package, label: 'Parts' },
+            { id: 'alerts', icon: Bell, label: shellCopy.sidebar.items.alerts },
+            { id: 'settings', icon: Settings, label: 'More' },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeSidebarKey === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                if (tab.id === 'assets') navigateAssetFocus(null);
+                setActiveNav(tab.id);
+              }}
+              aria-current={isActive ? 'page' : undefined}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[48px] px-0.5 cursor-pointer transition-colors"
+              style={{
+                borderTop: isActive ? '2px solid var(--accent)' : '2px solid transparent',
+                backgroundColor: isActive ? 'var(--surface-elevated)' : 'transparent',
+                color: isActive ? 'var(--text)' : 'var(--text-muted)',
+              }}
+            >
+              <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+              <span className="text-[10.5px] font-semibold truncate max-w-full">{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
       {/* Multi-Company Workspace & Role Switcher Modal */}
       <ModalShell
@@ -2521,7 +4464,7 @@ function FactoryMaintenanceShell() {
                   );
                   if (ok) setShowCompanyModal(false);
                 }}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px] cursor-pointer"
               >
                 <Mail className="w-3.5 h-3.5" />
                 <span>{syncing ? 'Saving...' : 'Verify Gmail & Log In'}</span>
@@ -2544,7 +4487,7 @@ function FactoryMaintenanceShell() {
                     isRetiredOrDeletedCompany(finalCode, finalName)
                   ) {
                     setApiError(
-                      'অনুগ্রহ করে আপনার কোম্পানি বা ফ্যাক্টরির নাম ও বৈধ ইংরেজি Company Access Code লিখুন (e.g. AKIJ-PLASTICS)।'
+                      'Please enter your factory name and a valid alphanumeric Company Access Code (e.g. AKIJ-PLASTICS).'
                     );
                     return;
                   }
@@ -2554,6 +4497,7 @@ function FactoryMaintenanceShell() {
                       companyCode: finalCode,
                       role: cleanRole,
                       shift: modalShift,
+                      explicitRoleChange: true,
                     });
                     setShowCompanyModal(false);
                     if (cleanRole.toLowerCase().includes('admin')) {
@@ -2580,7 +4524,7 @@ function FactoryMaintenanceShell() {
         }
       >
         <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-          এক কোম্পানির প্রোফাইলের তথ্য অন্য কোম্পানি দেখতে পাবে না। নতুন কোম্পানি প্রোফাইল তৈরি করতে বা অন্য কোম্পানিতে সুইচ করতে নিচে কোম্পানির নাম ও কোড দিন:
+          Each company workspace is strictly isolated. Enter a company name and access code below to switch or create a new plant profile:
         </p>
 
         {savedCompanies.length > 0 && (
@@ -2606,17 +4550,17 @@ function FactoryMaintenanceShell() {
                       });
                       setShowCompanyModal(false);
                     }}
-                    className={`p-3 rounded-xl border text-left flex items-center justify-between transition-colors cursor-pointer ${
+                    className={`p-3 rounded-[6px] border text-left flex items-center justify-between transition-colors cursor-pointer ${
                       isCurrent
                         ? 'bg-[var(--accent-soft)] border-[var(--accent-color)]'
                         : 'bg-[var(--bg-primary)] border-[var(--border-color)] hover:border-[var(--accent-color)]'
                     }`}
                   >
                     <div className="truncate pr-2">
-                      <div className="text-xs font-bold text-[var(--text-heading)] truncate">
+                      <div className="text-xs font-semibold text-[var(--text-heading)] truncate">
                         {sc.companyName}
                       </div>
-                      <div className="text-[11px] font-mono-tech text-[var(--accent-text)] font-semibold mt-0.5">
+                      <div className="text-xs font-mono-tech text-[var(--accent-text)] font-semibold mt-0.5">
                         {sc.companyCode}
                       </div>
                     </div>
@@ -2654,7 +4598,7 @@ function FactoryMaintenanceShell() {
                 value={modalCompanyCode}
                 onChange={(e) => setModalCompanyCode(formatCompanyCode(e.target.value))}
                 placeholder="e.g. AKIJ-PLASTICS"
-                className="w-full cmms-input px-3.5 py-2 text-xs text-[var(--accent-text)] font-mono-tech font-bold min-h-[40px]"
+                className="w-full cmms-input px-3.5 py-2 text-xs text-[var(--accent-text)] font-mono-tech font-semibold min-h-[40px]"
               />
             </div>
           </div>
@@ -2667,10 +4611,10 @@ function FactoryMaintenanceShell() {
             ).filter((m) => !m.exactMatch);
             if (similar.length === 0) return null;
             return (
-              <div className="p-3 rounded-xl cmms-badge-warning text-xs space-y-2">
-                <div className="font-bold flex items-center gap-1.5">
+              <div className="p-3 rounded-[6px] cmms-badge-warning text-xs space-y-2">
+                <div className="font-semibold flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>বানান সতর্কতা: কাছাকাছি নামের কোম্পানি ইতিমধ্যে নিবন্ধিত রয়েছে!</span>
+                  <span>Spelling Alert: A similarly named company is already registered!</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {similar.map((sim) => (
@@ -2698,7 +4642,7 @@ function FactoryMaintenanceShell() {
               </label>
               <select
                 value={
-                  modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)
+                  modalCustomRoleMode || !availableCompanyRoles.includes(modalRole)
                     ? CUSTOM_ROLE_SENTINEL
                     : modalRole
                 }
@@ -2706,7 +4650,7 @@ function FactoryMaintenanceShell() {
                   const val = e.target.value;
                   if (val === CUSTOM_ROLE_SENTINEL) {
                     setModalCustomRoleMode(true);
-                    if ((PLANT_ROLES as readonly string[]).includes(modalRole)) {
+                    if (availableCompanyRoles.includes(modalRole)) {
                       setModalRole('');
                     }
                   } else {
@@ -2716,7 +4660,7 @@ function FactoryMaintenanceShell() {
                 }}
                 className="w-full cmms-input px-3.5 py-2 text-xs min-h-[40px]"
               >
-                {PLANT_ROLES.map((r) => (
+                {availableCompanyRoles.map((r) => (
                   <option key={r} value={r}>
                     {r}
                   </option>
@@ -2741,7 +4685,7 @@ function FactoryMaintenanceShell() {
               </select>
             </div>
           </div>
-          {(modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)) && (
+          {(modalCustomRoleMode || !availableCompanyRoles.includes(modalRole)) && (
             <div>
               <label className="block font-semibold text-[var(--text-secondary)] mb-1">
                 Custom Industry Role
@@ -2749,7 +4693,7 @@ function FactoryMaintenanceShell() {
               <input
                 type="text"
                 maxLength={80}
-                value={(PLANT_ROLES as readonly string[]).includes(modalRole) ? '' : modalRole}
+                value={availableCompanyRoles.includes(modalRole) ? '' : modalRole}
                 onChange={(e) => setModalRole(e.target.value)}
                 placeholder="Type your role (e.g. Chief Boiler Engineer)"
                 className="w-full cmms-input px-3.5 py-2 text-xs min-h-[40px]"
@@ -2758,28 +4702,32 @@ function FactoryMaintenanceShell() {
           )}
 
           {(apiError || authError) && (
-            <div className="p-3 rounded-xl cmms-badge-critical text-xs break-words">
+            <div className="p-3 rounded-[6px] cmms-badge-critical text-xs break-words">
               {apiError || authError}
             </div>
           )}
         </div>
       </ModalShell>
 
-      {/* Official Company Profile Screenshot Modal */}
-      <CompanyScreenshotModal
-        isOpen={showScreenshotModal}
-        companyName={screenshotTarget?.companyName || workspaceProfile.companyName}
-        companyCode={screenshotTarget?.companyCode || workspaceProfile.companyCode}
-        adminEmail={user?.email || 'admin@factory.io'}
-        role={currentActiveRole}
-        shift={workspaceProfile.selectedShift}
-        onConfirmScreenshotTaken={() => {
-          const codeToAck = screenshotTarget?.companyCode || workspaceProfile.companyCode;
-          markScreenshotTakenForCompany(codeToAck);
-          setShowScreenshotModal(false);
-        }}
-        onClose={() => setShowScreenshotModal(false)}
-      />
+      {/* Official Company Profile Screenshot Modal (lazy-loaded) */}
+      {showScreenshotModal && (
+        <React.Suspense fallback={null}>
+          <CompanyScreenshotModal
+            isOpen={showScreenshotModal}
+            companyName={screenshotTarget?.companyName || workspaceProfile.companyName}
+            companyCode={screenshotTarget?.companyCode || workspaceProfile.companyCode}
+            adminEmail={user?.email || 'admin@factory.io'}
+            role={currentActiveRole}
+            shift={workspaceProfile.selectedShift}
+            onConfirmScreenshotTaken={() => {
+              const codeToAck = screenshotTarget?.companyCode || workspaceProfile.companyCode;
+              markScreenshotTakenForCompany(codeToAck);
+              setShowScreenshotModal(false);
+            }}
+            onClose={() => setShowScreenshotModal(false)}
+          />
+        </React.Suspense>
+      )}
 
       {/* Profile, Company Selection & Multi-Account Modal */}
       <ModalShell
@@ -2814,7 +4762,7 @@ function FactoryMaintenanceShell() {
         {/* Step 1: Company Profile */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[var(--text-heading)] flex items-center gap-1.5">
+            <span className="text-xs font-semibold text-[var(--text-heading)] flex items-center gap-1.5">
               <Building2 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
               <span>1. Active Company Profile</span>
             </span>
@@ -2824,15 +4772,15 @@ function FactoryMaintenanceShell() {
           </div>
 
           {workspaceProfile.companyCode && (
-            <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3">
+            <div className="p-3.5 rounded-[6px] bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-3">
               <div className="min-w-0">
-                <div className="text-sm font-bold text-[var(--text-heading)] truncate">
+                <div className="text-sm font-semibold text-[var(--text-heading)] truncate">
                   {workspaceProfile.companyName || workspaceProfile.companyCode}
                 </div>
                 <div className="text-xs font-mono-tech text-[var(--accent-text)] truncate">
                   {workspaceProfile.companyCode}
                 </div>
-                <div className="text-[11px] text-[var(--text-secondary)] mt-1">
+                <div className="text-xs text-[var(--text-secondary)] mt-1">
                   Role: <span className="text-[var(--text-primary)] font-semibold">{currentActiveRole}</span> &middot; Shift:{' '}
                   <span className="text-[var(--text-primary)] font-mono-tech">{currentActiveShift}</span>
                 </div>
@@ -2879,13 +4827,13 @@ function FactoryMaintenanceShell() {
                   .map((sc) => (
                     <div
                       key={sc.companyCode}
-                      className="p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] flex items-center justify-between gap-2"
+                      className="p-2.5 rounded-[6px] bg-[var(--bg-primary)] border border-[var(--border-color)] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-[var(--text-heading)] truncate">
+                        <div className="text-xs font-semibold text-[var(--text-heading)] truncate">
                           {sc.companyName}
                         </div>
-                        <div className="text-[11px] font-mono-tech text-[var(--text-secondary)] truncate">
+                        <div className="text-xs font-mono-tech text-[var(--text-secondary)] truncate">
                           {sc.companyCode} &middot; {sc.selectedRole || PLANT_ROLES[0]}
                         </div>
                       </div>
@@ -2911,8 +4859,8 @@ function FactoryMaintenanceShell() {
           )}
 
           {(!workspaceProfile.companyCode || showInlineCompanyForm) && (
-            <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-2.5 text-xs">
-              <div className="text-xs font-bold text-[var(--accent-text)]">
+            <div className="p-3.5 rounded-[6px] bg-[var(--bg-primary)] border border-[var(--border-color)] space-y-2.5 text-xs">
+              <div className="text-xs font-semibold text-[var(--accent-text)]">
                 {workspaceProfile.companyCode
                   ? 'Enter Different Company Profile'
                   : 'Enter Company Profile to Log In'}
@@ -2933,13 +4881,13 @@ function FactoryMaintenanceShell() {
                   value={modalCompanyCode}
                   onChange={(e) => setModalCompanyCode(formatCompanyCode(e.target.value))}
                   placeholder="Code (e.g. AKIJ-PLASTICS)"
-                  className="w-full cmms-input px-3 py-2 text-xs text-[var(--accent-text)] font-mono-tech font-bold"
+                  className="w-full cmms-input px-3 py-2 text-xs text-[var(--accent-text)] font-mono-tech font-semibold"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select
                   value={
-                    modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)
+                    modalCustomRoleMode || !availableCompanyRoles.includes(modalRole)
                       ? CUSTOM_ROLE_SENTINEL
                       : modalRole
                   }
@@ -2947,7 +4895,7 @@ function FactoryMaintenanceShell() {
                     const val = e.target.value;
                     if (val === CUSTOM_ROLE_SENTINEL) {
                       setModalCustomRoleMode(true);
-                      if ((PLANT_ROLES as readonly string[]).includes(modalRole)) {
+                      if (availableCompanyRoles.includes(modalRole)) {
                         setModalRole('');
                       }
                     } else {
@@ -2957,7 +4905,7 @@ function FactoryMaintenanceShell() {
                   }}
                   className="w-full cmms-input px-3 py-2 text-xs"
                 >
-                  {PLANT_ROLES.map((r) => (
+                  {availableCompanyRoles.map((r) => (
                     <option key={r} value={r}>
                       {r}
                     </option>
@@ -2976,11 +4924,11 @@ function FactoryMaintenanceShell() {
                   ))}
                 </select>
               </div>
-              {(modalCustomRoleMode || !(PLANT_ROLES as readonly string[]).includes(modalRole)) && (
+              {(modalCustomRoleMode || !availableCompanyRoles.includes(modalRole)) && (
                 <input
                   type="text"
                   maxLength={80}
-                  value={(PLANT_ROLES as readonly string[]).includes(modalRole) ? '' : modalRole}
+                  value={availableCompanyRoles.includes(modalRole) ? '' : modalRole}
                   onChange={(e) => setModalRole(e.target.value)}
                   placeholder="Type your custom industry role"
                   className="w-full cmms-input px-3 py-2 text-xs"
@@ -3009,7 +4957,7 @@ function FactoryMaintenanceShell() {
                     );
                     if (ok) setShowInlineCompanyForm(false);
                   }}
-                  className="py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold flex items-center justify-center gap-1.5 min-h-[38px] cursor-pointer"
+                  className="py-2 px-3 rounded-lg bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 text-white font-semibold flex items-center justify-center gap-1.5 min-h-[38px] cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5" />
                   <span>{syncing ? 'Saving...' : 'Verify & Log In'}</span>
@@ -3042,6 +4990,7 @@ function FactoryMaintenanceShell() {
                         companyCode: finalCode,
                         role: cleanRole,
                         shift: modalShift,
+                        explicitRoleChange: true,
                       });
                       setShowInlineCompanyForm(false);
                     } catch {
@@ -3060,7 +5009,7 @@ function FactoryMaintenanceShell() {
         {/* Step 2: Multi-Account Chooser */}
         <div className="space-y-3 pt-3 border-t border-[var(--border-color)]">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[var(--text-heading)] flex items-center gap-1.5">
+            <span className="text-xs font-semibold text-[var(--text-heading)] flex items-center gap-1.5">
               <Mail className="w-3.5 h-3.5 text-[var(--accent-color)]" />
               <span>2. Multi-Account ({workspaceProfile.companyCode})</span>
             </span>
@@ -3121,21 +5070,21 @@ function FactoryMaintenanceShell() {
                 return (
                   <div
                     key={acc.email}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                    className={`p-3 rounded-[6px] border flex items-center justify-between gap-2 ${
                       isCurrent
                         ? 'bg-[var(--accent-soft)] border-[var(--accent-color)]'
                         : 'bg-[var(--bg-primary)] border-[var(--border-color)]'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] font-bold text-xs flex items-center justify-center shrink-0">
+                      <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold text-xs flex items-center justify-center shrink-0">
                         {acc.email.charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-mono-tech font-bold text-[var(--text-heading)] truncate">
+                        <div className="text-xs font-mono-tech font-semibold text-[var(--text-heading)] truncate">
                           {acc.email}
                         </div>
-                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                        <div className="text-xs text-[var(--text-secondary)] truncate">
                           {acc.subtitle}
                         </div>
                       </div>
@@ -3173,6 +5122,45 @@ function FactoryMaintenanceShell() {
           </button>
         </div>
       </ModalShell>
+
+      <ModalShell
+        isOpen={Boolean(inAppInviteDialog)}
+        onClose={clearInviteFromUrl}
+        title={inAppInviteDialog?.title || 'Section Invite Notice'}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={clearInviteFromUrl}
+              className="px-4 py-2 rounded-[6px] bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-xs font-semibold min-h-[42px] cursor-pointer"
+            >
+              Exit Invite Link
+            </button>
+            {inAppInviteDialog?.canSwitchAccount && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout();
+                }}
+                className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out &amp; Switch Account</span>
+              </button>
+            )}
+          </>
+        }
+      >
+        <div className="flex items-start gap-3 text-xs">
+          <div className="w-10 h-10 rounded-[6px] cmms-badge-critical flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+          <p className="text-[var(--text-primary)] leading-relaxed">
+            {inAppInviteDialog?.message}
+          </p>
+        </div>
+      </ModalShell>
     </div>
   );
 }
@@ -3180,7 +5168,9 @@ function FactoryMaintenanceShell() {
 export default function App() {
   return (
     <AuthProvider>
-      <FactoryMaintenanceShell />
+      <LocalFirstSyncProvider>
+        <FactoryMaintenanceShell />
+      </LocalFirstSyncProvider>
     </AuthProvider>
   );
 }

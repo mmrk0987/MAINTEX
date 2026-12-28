@@ -14,17 +14,6 @@ export function detectInitialLanguage(): AppLanguage {
     // ignore storage read error
   }
 
-  if (typeof navigator !== 'undefined') {
-    const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0
-      ? navigator.languages
-      : [navigator.language];
-    for (const loc of candidates) {
-      if (typeof loc === 'string' && loc.toLowerCase().startsWith('bn')) {
-        return 'bn';
-      }
-    }
-  }
-
   return 'en';
 }
 
@@ -55,7 +44,18 @@ export interface OnboardingCopy {
   continueWithGoogle: string;
   signingIn: string;
   needHelpLink: string;
-  roles: Record<PresetPlantRole, string>;
+  viewDemoFacility: string;
+  viewDemoHelper: string;
+  inviteBannerTitle: string;
+  inviteBannerSectionLabel: string;
+  inviteBannerLockedNote: string;
+  inviteLeaveLink: string;
+  companyInviteBannerTitle: string;
+  companyInviteScopeLabel: string;
+  companyInviteScopeValue: string;
+  companyInviteRoleLabel: string;
+  companyInviteLockedNote: string;
+  roles: Record<string, string>;
   shifts: Record<OnboardingShift, string>;
   validation: {
     invalidCompanyCode: string;
@@ -108,7 +108,23 @@ export const ONBOARDING_COPY: Record<AppLanguage, OnboardingCopy> = {
     continueWithGoogle: 'Continue with Google',
     signingIn: 'Signing in...',
     needHelpLink: 'Need help signing in?',
+    viewDemoFacility: 'View demo facility',
+    viewDemoHelper: 'Read-only preview — Unit 4 Thermal Power Plant',
+    inviteBannerTitle: 'Joining via Section Invite Link',
+    inviteBannerSectionLabel: 'Assigned section',
+    inviteBannerLockedNote: 'Company code is locked so you join the existing workspace instead of creating a duplicate.',
+    inviteLeaveLink: 'Use another company',
+    companyInviteBannerTitle: 'Joining via Company Invite Link',
+    companyInviteScopeLabel: 'Access scope',
+    companyInviteScopeValue: 'Company-wide (All Sections)',
+    companyInviteRoleLabel: 'Assigned role',
+    companyInviteLockedNote: 'Company code and role are locked to match this invitation link.',
     roles: {
+      'Plant Manager': 'Plant Manager',
+      'Department Head': 'Department Head',
+      'Maintenance Officer': 'Maintenance Officer',
+      Technician: 'Technician',
+      'Store Keeper': 'Store Keeper',
       'Sub Assistant Engineer': 'Sub Assistant Engineer',
       'Asst. Engineer': 'Asst. Engineer',
       'Asst Manager': 'Asst Manager',
@@ -185,8 +201,24 @@ export const ONBOARDING_COPY: Record<AppLanguage, OnboardingCopy> = {
     continueWithGoogle: 'গুগল দিয়ে এগিয়ে যান',
     signingIn: 'সাইন ইন হচ্ছে...',
     needHelpLink: 'সাইন ইন করতে সমস্যা হচ্ছে?',
+    viewDemoFacility: 'ডেমো ফ্যাসিলিটি দেখুন',
+    viewDemoHelper: 'রিড-অনলি প্রিভিউ — ইউনিট ৪ থার্মাল পাওয়ার প্ল্যান্ট',
+    inviteBannerTitle: 'সেকশন ইনভাইট লিংকের মাধ্যমে যোগদান',
+    inviteBannerSectionLabel: 'নির্ধারিত সেকশন',
+    inviteBannerLockedNote: 'ডুপ্লিকেট কোম্পানি তৈরি রোধ করতে কোম্পানি কোড লক করা হয়েছে।',
+    inviteLeaveLink: 'অন্য কোম্পানি ব্যবহার করুন',
+    companyInviteBannerTitle: 'কোম্পানি ইনভাইট লিংকের মাধ্যমে যোগদান',
+    companyInviteScopeLabel: 'প্রবেশাধিকার',
+    companyInviteScopeValue: 'সম্পূর্ণ কোম্পানি (সকল সেকশন)',
+    companyInviteRoleLabel: 'নির্ধারিত পদবী',
+    companyInviteLockedNote: 'এই ইনভাইটেশন লিংক অনুযায়ী কোম্পানি কোড ও পদবী লক করা হয়েছে।',
     roles: {
-      'Sub Assistant Engineer': 'সাব অ্যাসিস্ট্যান্ট ইঞ্জিনিয়ার',
+      'Plant Manager': 'প্ল্যান্ট ম্যানেজার',
+      'Department Head': 'ডিপার্টমেন্ট হেড',
+      'Maintenance Officer': 'মেইনটেন্যান্স অফিসার',
+      Technician: 'টেকনিশিয়ান',
+      'Store Keeper': 'স্টোর কিপার',
+      'Sub Assistant Engineer': 'সাব-অ্যাসিস্ট্যান্ট ইঞ্জিনিয়ার',
       'Asst. Engineer': 'অ্যাসিস্ট্যান্ট ইঞ্জিনিয়ার',
       'Asst Manager': 'অ্যাসিস্ট্যান্ট ম্যানেজার',
       AGM: 'এজিএম (AGM)',

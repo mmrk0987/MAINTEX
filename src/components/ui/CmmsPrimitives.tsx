@@ -23,6 +23,7 @@ interface BreadcrumbBarProps {
   onHome?: () => void;
   onBack?: () => void;
   rightSlot?: React.ReactNode;
+  flat?: boolean;
 }
 
 export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
@@ -31,19 +32,27 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
   onHome,
   onBack,
   rightSlot,
+  flat = false,
 }) => {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 px-3.5 sm:px-4 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)]">
-      <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
+    <div
+      className={
+        flat
+          ? 'flex flex-wrap items-center justify-between gap-2 min-h-[40px]'
+          : 'flex flex-wrap items-center justify-between gap-2 py-2 px-3 sm:px-4 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-color)]'
+      }
+    >
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
         {onBack && (
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-semibold shrink-0 min-h-[34px] transition-colors cursor-pointer mr-1"
-            title="Go up one level"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-secondary)] hover:border-[var(--accent-color)] text-[var(--text-primary)] hover:text-[var(--accent-text)] text-xs font-semibold shrink-0 min-h-[34px] transition-colors cursor-pointer mr-1.5"
+            title="Go back"
+            aria-label="Go back"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Back</span>
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+            <span>Back</span>
           </button>
         )}
 
@@ -51,14 +60,15 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
           type="button"
           onClick={onHome}
           disabled={!onHome}
-          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold shrink-0 transition-colors ${
+          title={companyLabel || 'Facility'}
+          className={`inline-flex items-center gap-1.5 px-1.5 py-1 rounded-[4px] text-xs font-semibold shrink-0 min-h-[32px] transition-colors ${
             onHome
               ? 'text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-secondary)] cursor-pointer'
               : 'text-[var(--text-primary)] cursor-default'
           }`}
         >
           <Home className="w-3.5 h-3.5 text-[var(--accent-color)] shrink-0" />
-          <span className="truncate max-w-[140px] sm:max-w-[200px]">
+          <span className="truncate max-w-[160px] sm:max-w-[220px]">
             {companyLabel || 'Home'}
           </span>
         </button>
@@ -67,20 +77,26 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
           const isLast = idx === segments.length - 1;
           return (
             <React.Fragment key={seg.id}>
-              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              {seg.onClick && !isLast ? (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 opacity-70" />
+              {seg.onClick ? (
                 <button
                   type="button"
                   onClick={seg.onClick}
-                  className="px-2 py-1 rounded-md text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-secondary)] transition-colors truncate max-w-[160px] sm:max-w-[240px] cursor-pointer shrink-0"
+                  title={seg.label}
+                  className={`px-1.5 py-1 rounded-[4px] text-xs truncate max-w-[180px] sm:max-w-[260px] min-h-[32px] transition-colors cursor-pointer shrink-0 ${
+                    isLast
+                      ? 'font-semibold text-[var(--text-primary)]'
+                      : 'font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-secondary)]'
+                  }`}
                 >
                   {seg.label}
                 </button>
               ) : (
                 <span
-                  className={`px-2 py-1 rounded-md text-xs truncate max-w-[180px] sm:max-w-[260px] shrink-0 ${
+                  title={seg.label}
+                  className={`px-1.5 py-1 rounded-[4px] text-xs truncate max-w-[180px] sm:max-w-[260px] shrink-0 ${
                     isLast
-                      ? 'font-bold text-[var(--text-primary)] bg-[var(--bg-secondary)]'
+                      ? 'font-semibold text-[var(--text-primary)]'
                       : 'font-medium text-[var(--text-secondary)]'
                   }`}
                 >
@@ -90,9 +106,9 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
             </React.Fragment>
           );
         })}
-      </div>
+      </nav>
 
-      {rightSlot && <div className="flex items-center gap-2 shrink-0">{rightSlot}</div>}
+      {rightSlot && <div className="flex items-center gap-2.5 shrink-0">{rightSlot}</div>}
     </div>
   );
 };
@@ -111,7 +127,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   actions,
 }) => {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
       <div className="flex items-start gap-3 min-w-0">
         {icon && (
           <div className="w-10 h-10 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0 mt-0.5">
@@ -119,11 +135,11 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
           </div>
         )}
         <div className="min-w-0">
-          <h2 className="text-lg sm:text-xl font-bold text-[var(--text-heading)] tracking-tight truncate">
+          <h2 className="text-xl sm:text-2xl font-semibold text-[var(--text-heading)] tracking-tight truncate">
             {title}
           </h2>
           {description && (
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+            <p className="text-[13px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
               {description}
             </p>
           )}
@@ -155,7 +171,7 @@ export const StatusBadge: React.FC<{
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono-tech font-semibold whitespace-nowrap ${toneClass} ${className}`}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-xs font-medium whitespace-nowrap ${toneClass} ${className}`}
     >
       {icon}
       <span>{children}</span>
@@ -165,6 +181,7 @@ export const StatusBadge: React.FC<{
 
 interface FolderCardProps {
   title: string;
+  titleSize?: 'default' | 'large';
   code?: string;
   subtitle?: string;
   metaItems?: string[];
@@ -177,6 +194,7 @@ interface FolderCardProps {
 
 export const FolderCard: React.FC<FolderCardProps> = ({
   title,
+  titleSize = 'default',
   code,
   subtitle,
   metaItems = [],
@@ -197,49 +215,54 @@ export const FolderCard: React.FC<FolderCardProps> = ({
           onClick();
         }
       }}
-      className="w-full text-left cmms-card p-4 hover:border-[var(--accent-color)] hover:bg-[var(--bg-secondary)]/40 transition-all group cursor-pointer flex flex-col justify-between gap-3 min-h-[112px] focus-visible:outline-2 focus-visible:outline-[var(--accent-color)]"
+      className="w-full text-left cmms-card p-4 hover:border-[var(--accent-color)] hover:bg-[var(--bg-secondary)]/40 transition-all group cursor-pointer flex flex-col justify-between gap-2.5 min-h-[104px] focus-visible:outline-2 focus-visible:outline-[var(--accent-color)]"
     >
       <div className="flex items-start justify-between gap-3 w-full">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
-            {icon || (isOpen ? <FolderOpen className="w-5 h-5" /> : <Folder className="w-5 h-5" />)}
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <div className="w-9 h-9 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0 mt-0.5">
+            {icon || (isOpen ? <FolderOpen className="w-4 h-4" /> : <Folder className="w-4 h-4" />)}
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             {code && (
-              <div className="text-[11px] font-mono-tech font-semibold text-[var(--accent-text)] truncate">
+              <div className="text-xs font-mono-tech font-medium text-[var(--text-muted)] truncate">
                 {code}
               </div>
             )}
-            <div className="text-sm font-bold text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors truncate">
+            <div
+              className={`${
+                titleSize === 'large'
+                  ? 'text-lg sm:text-[19px] leading-snug'
+                  : 'text-[15px] sm:text-base leading-snug'
+              } font-semibold text-[var(--text-heading)] group-hover:text-[var(--accent-text)] transition-colors line-clamp-2 break-words`}
+            >
               {title}
             </div>
             {subtitle && (
-              <div className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
+              <div className="text-xs text-[var(--text-muted)] mt-0.5 line-clamp-2 break-words">
                 {subtitle}
               </div>
             )}
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {badge}
-          {actions && (
-            <div
-              className="flex items-center gap-1"
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              {actions}
-            </div>
-          )}
-          <ChevronRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-all" />
-        </div>
+        <ChevronRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
       </div>
 
+      {(badge || actions) && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 w-full"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">{badge}</div>
+          {actions && <div className="flex items-center gap-1 ml-auto">{actions}</div>}
+        </div>
+      )}
+
       {metaItems.length > 0 && (
-        <div className="pt-2.5 border-t border-[var(--border-color)] flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono-tech text-[var(--text-secondary)] w-full">
+        <div className="pt-2 border-t border-[var(--border-color)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono-tech text-[var(--text-muted)] tabular-nums w-full">
           {metaItems.map((item, i) => (
             <React.Fragment key={i}>
-              {i > 0 && <span className="text-[var(--text-muted)]">&middot;</span>}
+              {i > 0 && <span className="opacity-50">&middot;</span>}
               <span>{item}</span>
             </React.Fragment>
           ))}
@@ -270,7 +293,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         {icon || <FolderOpen className="w-6 h-6" />}
       </div>
       <div className="space-y-1 max-w-md">
-        <h3 className="text-sm font-bold text-[var(--text-primary)]">{title}</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
         <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{description}</p>
       </div>
       {actionLabel && onAction && (
@@ -310,16 +333,16 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0A0B0D]/80 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#111317]/75 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-t-[6px] sm:rounded-[6px] ${maxWidthClass} w-full flex flex-col max-h-[92vh] sm:max-h-[90vh] overflow-hidden`}
+        className={`bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-t-[6px] sm:rounded-[6px] ${maxWidthClass} w-full flex flex-col max-h-[92vh] sm:max-h-[90vh] overflow-hidden`}
       >
         <div className="px-5 py-4 border-b border-[var(--border-color)] flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-[var(--text-heading)] truncate">{title}</h3>
+            <h3 className="text-lg font-semibold text-[var(--text-heading)] truncate">{title}</h3>
             {subtitle && (
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">{subtitle}</p>
             )}
@@ -328,7 +351,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-2 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
+            className="p-2 rounded-[6px] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -376,7 +399,7 @@ export const FormStepHeader: React.FC<FormStepHeaderProps> = ({
                   : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)]'
               } ${onStepClick ? 'cursor-pointer' : 'cursor-default'}`}
             >
-              <span className="font-mono-tech text-[11px] font-bold">{idx + 1}.</span>
+              <span className="font-mono-tech text-xs font-medium">{idx + 1}.</span>
               <span>{label}</span>
             </button>
             {idx < steps.length - 1 && (
@@ -404,8 +427,8 @@ export const CollapsibleFormSection: React.FC<{
         className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-secondary)] transition-colors cursor-pointer min-h-[44px]"
       >
         <div>
-          <div className="text-xs font-bold text-[var(--text-primary)]">{title}</div>
-          {subtitle && <div className="text-[11px] text-[var(--text-secondary)]">{subtitle}</div>}
+          <div className="text-xs font-semibold text-[var(--text-primary)]">{title}</div>
+          {subtitle && <div className="text-xs text-[var(--text-secondary)]">{subtitle}</div>}
         </div>
         <ChevronDown
           className={`w-4 h-4 text-[var(--text-muted)] transition-transform shrink-0 ${
@@ -449,7 +472,7 @@ export const ConfirmDeleteDialog: React.FC<ConfirmDeleteDialogProps> = ({
             type="button"
             disabled={loading}
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-xs font-semibold min-h-[40px] cursor-pointer"
+            className="px-4 py-2 rounded-[6px] bg-[var(--bg-secondary)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-xs font-semibold min-h-[44px] cursor-pointer"
           >
             Cancel
           </button>
@@ -457,7 +480,7 @@ export const ConfirmDeleteDialog: React.FC<ConfirmDeleteDialogProps> = ({
             type="button"
             disabled={loading}
             onClick={onConfirm}
-            className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+            className="px-4 py-2 rounded-[6px] bg-[var(--critical)] hover:opacity-90 disabled:opacity-60 text-white text-xs font-semibold min-h-[44px] cursor-pointer"
           >
             {loading ? 'Deleting...' : confirmLabel}
           </button>
@@ -465,16 +488,92 @@ export const ConfirmDeleteDialog: React.FC<ConfirmDeleteDialogProps> = ({
       }
     >
       <div className="flex items-start gap-3 text-xs">
-        <div className="w-10 h-10 rounded-xl cmms-badge-critical flex items-center justify-center shrink-0">
+        <div className="w-10 h-10 rounded-[6px] cmms-badge-critical flex items-center justify-center shrink-0">
           <AlertTriangle className="w-5 h-5" />
         </div>
         <div className="space-y-1.5">
           <p className="text-[var(--text-primary)] font-medium leading-relaxed">{description}</p>
-          <p className="text-[11px] text-[var(--text-secondary)]">
+          <p className="text-xs text-[var(--text-secondary)]">
             This action cannot be undone.
           </p>
         </div>
       </div>
     </ModalShell>
+  );
+};
+
+export const SkeletonDashboard: React.FC = () => {
+  return (
+    <div className="space-y-6" aria-busy="true" aria-label="Loading plant telemetry">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[1, 2, 3, 4].map((i) => (
+          <div key={i} className="cmms-card p-4 space-y-3">
+            <div className="cmms-skeleton h-3.5 w-28" />
+            <div className="cmms-skeleton h-8 w-20" />
+            <div className="cmms-skeleton h-3 w-36" />
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[1, 2, 3, 4].map((i) => (
+          <div key={i} className="cmms-card p-4 space-y-3">
+            <div className="cmms-skeleton h-4 w-32" />
+            <div className="cmms-skeleton h-8 w-24" />
+            <div className="cmms-skeleton h-1.5 w-full" />
+          </div>
+        ))}
+      </div>
+      <div className="cmms-card p-4 space-y-2.5">
+        <div className="cmms-skeleton h-5 w-44" />
+        {[1, 2, 3, 4].map((i) => (
+          <div key={i} className="cmms-skeleton h-10 w-full" />
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export interface ToastNotice {
+  id: string;
+  tone: 'success' | 'error' | 'info';
+  message: string;
+}
+
+export const ToastStack: React.FC<{
+  toasts: ToastNotice[];
+  onDismiss: (id: string) => void;
+}> = ({ toasts, onDismiss }) => {
+  if (toasts.length === 0) return null;
+  return (
+    <div
+      className="fixed bottom-16 md:bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
+      role="status"
+      aria-live="polite"
+    >
+      {toasts.map((toast) => {
+        const toneBorder =
+          toast.tone === 'error'
+            ? 'border-[var(--critical)] cmms-badge-critical'
+            : toast.tone === 'success'
+            ? 'border-[var(--ok)] cmms-badge-success'
+            : 'border-[var(--info)] cmms-badge-info';
+        return (
+          <div
+            key={toast.id}
+            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[6px] border ${toneBorder}`}
+          >
+            <span className="text-xs font-medium leading-snug">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => onDismiss(toast.id)}
+              aria-label="Dismiss notification"
+              className="p-1.5 rounded-[4px] hover:bg-black/10 min-w-[32px] min-h-[32px] flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
   );
 };

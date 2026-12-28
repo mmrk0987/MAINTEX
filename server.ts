@@ -156,7 +156,7 @@ async function startServer() {
       };
 
       const response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         contents: { parts: [imagePart, promptPart] },
         config: {
           responseMimeType: 'application/json',

@@ -1,24 +1,43 @@
 <!doctype html>
-<html lang="en" class="light">
+<html lang="en" class="dark" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MAINTEX — Industrial Factory Maintenance &amp; Reliability Platform</title>
-    <meta name="theme-color" content="#090C10" />
-    <link rel="icon" type="image/png" href="/gear-icon.png" />
-    <link rel="shortcut icon" type="image/png" href="/gear-icon.png" />
-    <link rel="apple-touch-icon" href="/gear-icon.png" />
-    <link rel="manifest" href="/site.webmanifest" />
-    <meta name="description" content="MAINTEX — Industrial Factory Maintenance Management System with multi-account Gmail login, real-time Firebase Firestore sync, Asset Management, Breakdown &amp; Preventive Maintenance, 4-stage Complaint Workflow, MRO Store Inventory, and Procurement." />
-    <meta property="og:title" content="MAINTEX — Industrial Factory Maintenance &amp; Reliability Platform" />
-    <meta property="og:description" content="MAINTEX — Industrial Factory Maintenance Management System with multi-account Gmail login, real-time Firebase Firestore sync, Asset Management, Breakdown &amp; Preventive Maintenance, 4-stage Complaint Workflow, MRO Store Inventory, and Procurement." />
+    <title>MAINTEX — Industrial CMMS &amp; Plant Reliability</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('cmms_ui_theme_v1');
+          var theme = t === 'light' || t === 'dark' ? t : 'dark';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', theme);
+          root.classList.remove('light', 'dark');
+          root.classList.add(theme);
+        } catch (e) {}
+      })();
+    </script>
+    <meta name="theme-color" content="#111317" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="MAINTEX" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=4" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=4" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=4" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=4" />
+    <link rel="shortcut icon" href="/favicon.ico?v=4" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=4" />
+    <link rel="manifest" href="/site.webmanifest?v=4" />
+    <meta name="description" content="MAINTEX — Industrial Computerized Maintenance Management System for power plants, manufacturing facilities, and utilities." />
+    <meta property="og:title" content="MAINTEX — Industrial CMMS &amp; Plant Reliability" />
+    <meta property="og:description" content="MAINTEX — Industrial Computerized Maintenance Management System for power plants, manufacturing facilities, and utilities." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Hind+Siliguri:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&display=swap" />
   </head>
-  <body class="cmms-canvas antialiased selection:bg-[#2563EB] selection:text-white">
+  <body class="cmms-canvas antialiased selection:bg-[#F5A524] selection:text-[#111317]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

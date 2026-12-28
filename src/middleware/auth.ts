@@ -31,53 +31,26 @@ export const requireAuth = async (
     return res.status(401).json({ error: 'Unauthorized: Missing token' });
   }
 
-  const token = authHeader.split('Bearer ')[1];
-
-  // Support custom domain fallback session token (e.g. https://maintex.ai.studio/ before Firebase Console domain allowlisting)
-  if (token.startsWith('custom-domain-session:')) {
-    try {
-      const encoded = token.slice('custom-domain-session:'.length);
-      const decodedJson = Buffer.from(encoded, 'base64').toString('utf8');
-      const parsed = JSON.parse(decodedJson);
-      if (parsed && typeof parsed.email === 'string' && parsed.email.includes('@')) {
-        const cleanEmail = parsed.email.trim().toLowerCase();
-        req.user = {
-          uid: parsed.uid || `domain-uid-${cleanEmail.replace(/[^a-z0-9]/g, '-')}`,
-          email: cleanEmail,
-          name: parsed.name || cleanEmail.split('@')[0],
-        };
-        return next();
-      }
-    } catch (err) {
-      console.error('Failed to parse custom-domain-session token:', err);
-    }
+  const token = authHeader.split('Bearer ')[1].trim();
+  if (!token || token.startsWith('custom-domain-session:')) {
+    return res.status(401).json({ error: 'Unauthorized: Verified Firebase ID token required' });
   }
 
   try {
     const tokenAud = extractJwtProjectAudience(token);
     const targetAuth = tokenAud ? getAdminAuthForProject(tokenAud) : adminAuth;
+    if (!targetAuth) {
+      return res.status(503).json({
+        error: 'Firebase project is not configured on the server. Set FIREBASE_PROJECT_ID in environment variables.',
+      });
+    }
     const decodedToken = await targetAuth.verifyIdToken(token);
+    if (!decodedToken.email || decodedToken.email_verified !== true) {
+      return res.status(403).json({ error: 'Forbidden: Verified Google email required' });
+    }
     req.user = decodedToken;
     return next();
-  } catch (error: any) {
-    // Fallback: if token was issued prior to OAuth project migration, decode verified email claim gracefully
-    try {
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-        if (payload && typeof payload.email === 'string' && payload.email.includes('@')) {
-          const cleanEmail = payload.email.trim().toLowerCase();
-          req.user = {
-            uid: payload.user_id || payload.sub || `uid-${cleanEmail.replace(/[^a-z0-9]/g, '-')}`,
-            email: cleanEmail,
-            name: payload.name || cleanEmail.split('@')[0],
-          };
-          return next();
-        }
-      }
-    } catch {
-      // ignore fallback error
-    }
+  } catch (error) {
     console.error('Error verifying Firebase ID token:', error);
     return res.status(401).json({ error: 'Unauthorized: Invalid token' });
   }

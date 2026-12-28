@@ -1,27 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="glowGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6" />
-      <stop offset="100%" stop-color="#1D4ED8" />
-    </linearGradient>
-    <linearGradient id="iconGrad" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="100%" stop-color="#93C5FD" />
-    </linearGradient>
-  </defs>
-  <!-- Background Shield Base -->
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="#080D16" stroke="url(#glowGrad)" stroke-width="4" />
-  <rect x="6" y="6" width="52" height="52" rx="12" fill="#3B82F6" fill-opacity="0.15" />
-
-  <!-- Industrial Gear Outline -->
-  <circle cx="32" cy="32" r="22" stroke="#60A5FA" stroke-width="2" stroke-opacity="0.4" stroke-dasharray="4 2" />
-
-  <!-- Bold MAINTEX Industrial Monogram 'M' with Wrench Accent -->
-  <path
-    d="M16 46V18h6.5l9.5 14.5L41.5 18H48v28h-6V30.5L34.5 42h-5L22 30.5V46h-6Z"
-    fill="url(#iconGrad)"
-  />
-
-  {/* Active Nominal Status Dot */}
-  <circle cx="49" cy="15" r="4.5" fill="#10B981" stroke="#080D16" stroke-width="2" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" rx="8" fill="#000000" />
+  <g fill="#FFFFFF">
+    <!-- M (x: 2..11.2) -->
+    <path d="M2 50V14h2.5l2.1 17 2.1-17h2.5v36H9V25l-1.9 14H6.1L4.2 25v25H2Z" />
+    <!-- A (x: 12.6..20.2) -->
+    <path d="M12.6 50l2.5-36h2.6l2.5 36H18l-.5-8.5h-2.2l-.5 8.5h-2.2Zm3.1-13h1.4l-.7-13-.7 13Z" />
+    <!-- I (x: 21.6..24.4) -->
+    <rect x="21.6" y="14" width="2.8" height="36" />
+    <!-- N (x: 25.8..33.4) -->
+    <path d="M25.8 50V14h2.3l3 21V14h2.3v36h-2.2l-3.1-21.5V50h-2.3Z" />
+    <!-- T (x: 34.8..42.4) -->
+    <path d="M34.8 14h7.6v5.2h-2.5V50h-2.6V19.2h-2.5V14Z" />
+    <!-- E (x: 43.8..51.0) -->
+    <path d="M43.8 50V14H51v5.2h-4.7v10h4v5h-4v10.6H51V50h-7.2Z" />
+    <!-- X (x: 52.4..62.0) -->
+    <path d="M52.4 50l3.4-18.3-3.2-17.7h2.7l1.9 12.5L59.1 14h2.7l-3.2 17.7L62 50h-2.7l-2.1-13.2L55.1 50h-2.7Z" />
+  </g>
 </svg>

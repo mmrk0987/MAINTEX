@@ -112,6 +112,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
     runningHrAtCompletion: 0,
     eventDate: new Date().toISOString().slice(0, 10),
     technician: '',
+    workDescription: '',
     notes: '',
     partsUsedText: '',
     selectedPartId: 0,
@@ -133,6 +134,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
     severity: 'Critical',
     failureMode: '',
     rootCause: '',
+    workDescription: '',
     assignedTechnician: '',
     downtimeMinutes: 0,
   });
@@ -146,6 +148,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
     pressureBar: '',
     temperatureCelsius: '',
     vibrationMmS: '',
+    workDescription: '',
     remarks: '',
     status: 'Completed',
   });
@@ -160,6 +163,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
     assignedEngineer: '',
     nextDueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
     estimatedHours: 4,
+    workDescription: '',
     notes: '',
   });
 
@@ -181,6 +185,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
         severity: 'Critical',
         failureMode: '',
         rootCause: '',
+        workDescription: '',
         assignedTechnician: '',
         downtimeMinutes: 0,
       });
@@ -194,6 +199,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
         pressureBar: '',
         temperatureCelsius: '',
         vibrationMmS: '',
+        workDescription: '',
         remarks: '',
         status: 'Completed',
       });
@@ -219,6 +225,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
         assignedEngineer: '',
         nextDueDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
         estimatedHours: 4,
+        workDescription: '',
         notes: '',
       });
     }
@@ -247,6 +254,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
       assignedEngineer: pm.assignedEngineer || '',
       nextDueDate: pm.nextDueDate || new Date().toISOString().slice(0, 10),
       estimatedHours: pm.estimatedHours || 4,
+      workDescription: pm.workDescription || '',
       notes: pm.notes || '',
     });
     setSubTab('preventive');
@@ -262,6 +270,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
       runningHrAtCompletion: Math.round(liveHr * 10) / 10,
       eventDate: new Date().toISOString().slice(0, 10),
       technician: pm.assignedEngineer || '',
+      workDescription: pm.workDescription || '',
       notes: '',
       partsUsedText: '',
       selectedPartId: data.spareParts[0]?.id || 0,
@@ -392,6 +401,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
           nextDueDate: pmForm.nextDueDate,
           frequency: `Every ${intervalHrs} hr`,
           estimatedHours: Number(pmForm.estimatedHours) || 4,
+          workDescription: pmForm.workDescription.trim(),
           notes: pmForm.notes,
         };
         if (editingPmId) {
@@ -418,6 +428,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
         runningHrAtCompletion: Number(completeForm.runningHrAtCompletion) || 0,
         eventDate: completeForm.eventDate,
         technician: completeForm.technician,
+        workDescription: completeForm.workDescription.trim(),
         notes: completeForm.notes,
         partsUsedText: completeForm.partsUsedText,
         partsUsed: usedPartsList,
@@ -457,8 +468,8 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
       />
 
       <PageHeader
-        title="Maintenance Operations"
-        description="Running-hour scheduled maintenance countdowns, breakdown logs, daily inspections, and permanent service history."
+        title="Maintenance"
+        description="Scheduled counters, breakdowns, daily checks, and history."
         icon={<Wrench className="w-5 h-5" />}
         actions={
           <>
@@ -479,7 +490,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               <button
                 type="button"
                 onClick={openCreateModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>
@@ -531,15 +542,15 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id as any)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border min-h-[40px] transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-[6px] text-xs font-semibold whitespace-nowrap shrink-0 border min-h-[40px] transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
+                    ? 'bg-[var(--accent-color)] text-[var(--on-accent)] border-[var(--accent-color)]'
                     : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{tab.label}</span>
-                <span className="font-mono-tech text-[11px] tabular-nums opacity-85">
+                <span className="font-mono-tech text-xs tabular-nums opacity-85">
                   {tab.count}
                 </span>
               </button>
@@ -578,41 +589,43 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                   return (
                     <div
                       key={pm.id}
-                      className={`p-4 space-y-2.5 ${
-                        isAlert ? 'bg-red-500/10 border-l-4 border-l-red-500' : ''
-                      }`}
+                      className={`p-4 space-y-2 ${isAlert ? 'bg-red-500/5' : ''}`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono-tech text-xs font-bold px-2 py-0.5 rounded bg-[var(--accent-color)]/15 text-[var(--accent-text)]">
-                              {counterLabel}
-                            </span>
-                            <span className="font-mono-tech text-[11px] text-[var(--text-secondary)]">
-                              Every {status.intervalHours.toLocaleString()} hr
-                            </span>
-                          </div>
-                          <div className="text-sm font-bold text-[var(--text-primary)] mt-1">
+                        <div className="min-w-0">
+                          <div className="text-[15px] font-semibold text-[var(--text-heading)]">
                             {pm.title}
                           </div>
                           <button
                             type="button"
                             onClick={() => onOpenMachineFolder?.(pm.machineId)}
-                            className="text-xs text-[var(--accent-text)] hover:underline cursor-pointer"
+                            className="text-xs font-normal text-[var(--accent-text)] hover:underline cursor-pointer mt-0.5 block"
                           >
-                            {getMachineLabel(pm.machineId)}
+                            {machine ? machine.name : getMachineLabel(pm.machineId)}
                           </button>
+                          <div className="font-mono-tech text-xs text-[var(--text-muted)] mt-0.5 tabular-nums">
+                            {counterLabel} &middot; Every {status.intervalHours.toLocaleString()} hr
+                            {(pm.workDescription || pm.notes) ? ` · ${pm.workDescription || pm.notes}` : ''}
+                          </div>
                         </div>
                         <StatusBadge tone={isAlert ? 'critical' : 'success'}>
                           {status.label}
                         </StatusBadge>
                       </div>
-                      <div className="font-mono-tech text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-2.5">
-                        <span>Total: {formatRunningHours(currentHr, 1)} hr</span>
+                      <div className="font-mono-tech text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-2.5 tabular-nums">
+                        <span>Run: {formatRunningHours(currentHr, 1)} hr</span>
                         <span>Target: {formatRunningHours(status.nextDueRunningHr, 1)} hr</span>
+                        <span
+                          className="font-semibold"
+                          style={{
+                            color: isRunning ? 'var(--status-success)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {isRunning ? 'Counting' : `Paused (${machine?.status || 'Stopped'})`}
+                        </span>
                         {elapsedSession && (
                           <span className="text-emerald-600 dark:text-emerald-400">
-                            Live +{elapsedSession}
+                            +{elapsedSession}
                           </span>
                         )}
                       </div>
@@ -691,13 +704,11 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      <th className="py-3 px-4">Counter</th>
-                      <th className="py-3 px-4">Machine / Engine &amp; Meter</th>
-                      <th className="py-3 px-4">Counter Name</th>
-                      <th className="py-3 px-4 text-right">Interval</th>
-                      <th className="py-3 px-4 text-right">Target @ Hr</th>
-                      <th className="py-3 px-4">Remaining Hours</th>
+                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-muted)]">
+                      <th className="py-3 px-4">Machine / Engine</th>
+                      <th className="py-3 px-4">Maintenance Task</th>
+                      <th className="py-3 px-4 text-right">Target</th>
+                      <th className="py-3 px-4">Remaining</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -718,19 +729,16 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                         <tr
                           key={pm.id}
                           className={`hover:bg-[var(--bg-secondary)]/60 transition-colors ${
-                            isAlert ? 'bg-red-500/10' : ''
+                            isAlert ? 'bg-red-500/5' : ''
                           }`}
                         >
-                          <td className="py-3 px-4 font-mono-tech font-semibold text-[var(--accent-text)] whitespace-nowrap">
-                            {counterLabel}
-                          </td>
                           <td className="py-3 px-4">
                             <button
                               type="button"
                               onClick={() => onOpenMachineFolder?.(pm.machineId)}
-                              className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline text-left cursor-pointer block"
+                              className="text-sm font-normal text-[var(--text-heading)] hover:text-[var(--accent-text)] hover:underline text-left cursor-pointer block"
                             >
-                              {getMachineLabel(pm.machineId)}
+                              {machine ? machine.name : getMachineLabel(pm.machineId)}
                             </button>
                             <div className="flex flex-wrap items-center gap-2 mt-1">
                               <button
@@ -739,7 +747,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                                   setHourMeterModalMachineId(pm.machineId);
                                   setHourMeterValue(Math.round(currentHr * 10) / 10);
                                 }}
-                                className="inline-flex items-center gap-1 font-mono-tech text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
+                                className="inline-flex items-center gap-1 font-mono-tech text-xs text-[var(--text-muted)] hover:text-[var(--accent-text)] cursor-pointer tabular-nums"
                               >
                                 <Gauge className="w-3 h-3" />
                                 <span>{formatRunningHours(currentHr, 1)} hr</span>
@@ -754,10 +762,10 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                                       isRunning ? 'Stopped' : 'Running'
                                     )
                                   }
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono-tech text-[10px] font-semibold cursor-pointer ${
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono-tech text-xs font-semibold cursor-pointer ${
                                     isRunning
-                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:text-[var(--text-primary)]'
+                                      ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                                      : 'text-[var(--text-muted)] bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]'
                                   }`}
                                 >
                                   {isRunning ? (
@@ -775,31 +783,42 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                               )}
                             </div>
                           </td>
-                          <td className="py-3 px-4">
-                            <div className="font-medium text-[var(--text-primary)]">{pm.title}</div>
-                            {pm.assignedEngineer && (
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                Eng: {pm.assignedEngineer}
+                          <td className="py-3 px-4 max-w-xs">
+                            <div className="text-sm font-semibold text-[var(--text-primary)]">{pm.title}</div>
+                            <div className="text-xs text-[var(--text-muted)] mt-0.5 font-mono-tech tabular-nums">
+                              {counterLabel} &middot; Every {status.intervalHours.toLocaleString()} hr
+                              {pm.assignedEngineer ? ` · ${pm.assignedEngineer}` : ''}
+                            </div>
+                            {(pm.workDescription || pm.notes) && (
+                              <div className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-1">
+                                {pm.workDescription || pm.notes}
                               </div>
                             )}
                           </td>
                           <td className="py-3 px-4 font-mono-tech tabular-nums text-right text-[var(--text-secondary)]">
-                            {status.intervalHours.toLocaleString()} hr
-                          </td>
-                          <td className="py-3 px-4 font-mono-tech tabular-nums text-right font-semibold text-[var(--text-primary)]">
                             {formatRunningHours(status.nextDueRunningHr, 1)} hr
                           </td>
                           <td className="py-3 px-4">
-                            <StatusBadge tone={isAlert ? 'critical' : 'success'}>
-                              {status.label}
-                            </StatusBadge>
+                            <div className="flex flex-col items-start gap-1">
+                              <StatusBadge tone={isAlert ? 'critical' : 'success'}>
+                                {status.label}
+                              </StatusBadge>
+                              <span
+                                className="font-mono-tech text-[11px] font-semibold tabular-nums"
+                                style={{
+                                  color: isRunning ? 'var(--status-success)' : 'var(--text-muted)',
+                                }}
+                              >
+                                {isRunning ? 'Counting' : `Paused (${machine?.status || 'Stopped'})`}
+                              </span>
+                            </div>
                           </td>
                           <td className="py-3 px-4">
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => openCompletePmModal(pm)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" />
                                 <span>Complete &amp; Reset</span>
@@ -849,12 +868,17 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                   <div key={bd.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
+                        <span className="font-mono-tech text-xs font-semibold text-[var(--accent-text)]">
                           {bd.ticketCode}
                         </span>
-                        <div className="text-sm font-bold text-[var(--text-primary)]">
+                        <div className="text-sm font-semibold text-[var(--text-primary)]">
                           {bd.failureMode}
                         </div>
+                        {bd.workDescription && (
+                          <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                            Work: {bd.workDescription}
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => onOpenMachineFolder?.(bd.machineId)}
@@ -882,7 +906,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                                 'Replaced faulty assembly, tested under full load, restored to production.'
                             );
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-color)] text-white text-xs font-semibold min-h-[36px] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[var(--accent-color)] text-[var(--on-accent)] text-xs font-semibold min-h-[36px] cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" /> Resolve
                         </button>
@@ -895,7 +919,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-secondary)]">
                       <th className="py-3 px-4">Ticket</th>
                       <th className="py-3 px-4">Machine</th>
                       <th className="py-3 px-4">Severity</th>
@@ -940,8 +964,13 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                           <div className="text-[var(--text-primary)] font-medium">
                             {bd.failureMode}
                           </div>
+                          {bd.workDescription && (
+                            <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                              Work: {bd.workDescription}
+                            </div>
+                          )}
                           {bd.rootCause && (
-                            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                            <div className="text-xs text-[var(--text-secondary)] mt-0.5">
                               Cause: {bd.rootCause}
                             </div>
                           )}
@@ -967,7 +996,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                                       'Replaced faulty assembly, tested under full load, restored to production.'
                                   );
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-[11px] font-semibold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" /> Resolve
                               </button>
@@ -998,7 +1027,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                   <div key={dm.id} className="p-4 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="text-sm font-bold text-[var(--text-primary)]">
+                        <div className="text-sm font-semibold text-[var(--text-primary)]">
                           {dm.checklistTitle}
                         </div>
                         <button
@@ -1020,18 +1049,23 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                       {dm.pressureBar || '—'} bar &middot; {dm.temperatureCelsius || '—'}°C &middot;{' '}
                       {dm.vibrationMmS || '—'} mm/s
                     </div>
+                    {dm.workDescription && (
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        Work: {dm.workDescription}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-secondary)]">
                       <th className="py-3 px-4">Machine</th>
                       <th className="py-3 px-4">Checklist Title</th>
                       <th className="py-3 px-4">Shift / Operator</th>
                       <th className="py-3 px-4">Pressure / Temp / Vib</th>
-                      <th className="py-3 px-4">Remarks</th>
+                      <th className="py-3 px-4">Work Description &amp; Remarks</th>
                       <th className="py-3 px-4">Status</th>
                     </tr>
                   </thead>
@@ -1061,8 +1095,15 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                           {dm.pressureBar || '—'} | {dm.temperatureCelsius || '—'} |{' '}
                           {dm.vibrationMmS || '—'}
                         </td>
-                        <td className="py-3 px-4 text-[var(--text-secondary)]">
-                          {dm.remarks || '—'}
+                        <td className="py-3 px-4 text-[var(--text-secondary)] max-w-xs">
+                          {dm.workDescription && (
+                            <div className="text-[var(--text-primary)] font-medium">
+                              {dm.workDescription}
+                            </div>
+                          )}
+                          <div className="text-xs text-[var(--text-secondary)]">
+                            {dm.remarks || (dm.workDescription ? '' : '—')}
+                          </div>
                         </td>
                         <td className="py-3 px-4">
                           <StatusBadge tone={dm.status === 'Completed' ? 'success' : 'warning'}>
@@ -1088,7 +1129,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-secondary)]">
                     <th className="py-3 px-4">Date / Time</th>
                     <th className="py-3 px-4">Machine</th>
                     <th className="py-3 px-4">Counter / Event</th>
@@ -1121,7 +1162,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                       <td className="py-3 px-4 font-mono-tech text-[var(--accent-text)]">
                         <div>{mh.eventType}</div>
                         {mh.counterName && (
-                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[var(--accent-color)]/15 text-[10px] font-semibold text-[var(--accent-text)]">
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[var(--accent-color)]/15 text-xs font-semibold text-[var(--accent-text)]">
                             {mh.counterName}
                           </span>
                         )}
@@ -1131,10 +1172,15 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                           ? `${formatRunningHours(mh.runningHrAtCompletion, 1)} hr`
                           : '—'}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 max-w-xs">
                         <div className="text-[var(--text-primary)] font-medium">{mh.summary}</div>
+                        {mh.workDescription && (
+                          <div className="text-xs text-[var(--text-primary)] mt-0.5">
+                            Work: {mh.workDescription}
+                          </div>
+                        )}
                         {mh.notes && (
-                          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                          <div className="text-xs text-[var(--text-secondary)] mt-0.5">
                             {mh.notes}
                           </div>
                         )}
@@ -1198,7 +1244,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
               type="submit"
               form="maintenance-create-form"
               disabled={submitting}
-              className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+              className="px-5 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
             >
               {formStep === 0
                 ? 'Next Step →'
@@ -1334,6 +1380,18 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                   className="w-full cmms-input px-3.5 py-2.5 min-h-[42px]"
                 />
               </div>
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Work Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={bdForm.workDescription}
+                  onChange={(e) => setBdForm({ ...bdForm, workDescription: e.target.value })}
+                  placeholder="Describe the repair scope, safety lockout, or diagnostic work required..."
+                  className="w-full cmms-input px-3.5 py-2"
+                />
+              </div>
             </>
           )}
 
@@ -1435,6 +1493,18 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                     className="w-full cmms-input px-3 py-2.5 font-mono-tech min-h-[42px]"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Work Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={dmForm.workDescription}
+                  onChange={(e) => setDmForm({ ...dmForm, workDescription: e.target.value })}
+                  placeholder="Describe inspection tasks, cleaning, calibration, or lubrication work performed..."
+                  className="w-full cmms-input px-3.5 py-2"
+                />
               </div>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
@@ -1573,7 +1643,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                 const mchHr = targetMch ? getEffectiveMachineRunningHours(targetMch, nowMs) : 0;
                 const targetDueHr = validDue ? Math.round((mchHr + dueVal) * 10) / 10 : 0;
                 return (
-                  <div className="p-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-secondary)] text-[11px] space-y-1">
+                  <div className="p-3 rounded-[6px] border border-[var(--border-color)] bg-[var(--bg-secondary)] text-xs space-y-1">
                     {validDue && intervalVal > 0 && (
                       <div className="font-mono-tech font-semibold text-[var(--text-primary)] flex flex-wrap gap-x-4 gap-y-1">
                         <span>Already passed: {passedVal.toLocaleString()} hr</span>
@@ -1612,6 +1682,18 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                     className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Work Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={pmForm.workDescription}
+                  onChange={(e) => setPmForm({ ...pmForm, workDescription: e.target.value })}
+                  placeholder="Describe step-by-step maintenance tasks, torque checks, filter/oil specs..."
+                  className="w-full cmms-input px-3.5 py-2"
+                />
               </div>
             </>
           )}
@@ -1652,7 +1734,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
           <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] space-y-1">
             <div className="flex items-center justify-between">
               <span className="text-[var(--text-secondary)]">Counter Resets To:</span>
-              <span className="font-mono-tech font-bold text-emerald-500">
+              <span className="font-mono-tech font-semibold text-emerald-500">
                 {(completingPm?.intervalHours || 500).toLocaleString()}.0 hr remaining (Target{' '}
                 {formatRunningHours(
                   (Number(completeForm.runningHrAtCompletion) || 0) +
@@ -1662,7 +1744,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                 hr)
               </span>
             </div>
-            <div className="text-[11px] text-[var(--text-muted)]">
+            <div className="text-xs text-[var(--text-muted)]">
               Machine Total Running Hr stays cumulative and is never reduced or reset.
             </div>
           </div>
@@ -1816,6 +1898,21 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
 
           <div>
             <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
+              Work Description
+            </label>
+            <textarea
+              rows={2}
+              value={completeForm.workDescription}
+              onChange={(e) =>
+                setCompleteForm({ ...completeForm, workDescription: e.target.value })
+              }
+              placeholder="Summarize maintenance work executed (cleaning, replacement, alignment, testing)..."
+              className="w-full cmms-input px-3.5 py-2"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
               Completion Notes *
             </label>
             <textarea
@@ -1863,7 +1960,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
                   setSubmitting(false);
                 }
               }}
-              className="px-5 py-2.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[40px] cursor-pointer"
+              className="px-5 py-2.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[40px] cursor-pointer"
             >
               {submitting ? 'Updating...' : 'Update'}
             </button>
@@ -1877,10 +1974,14 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
           <input
             type="number"
             min={0}
+            step="0.1"
             value={hourMeterValue}
             onChange={(e) => setHourMeterValue(Number(e.target.value))}
-            className="w-full cmms-input px-3.5 py-2.5 font-mono-tech min-h-[42px]"
+            className="w-full cmms-input px-3.5 py-2.5 font-mono-tech tabular-nums min-h-[42px]"
           />
+          <p className="text-[var(--text-muted)]">
+            Adjusting Total Running Hr shifts Maintenance Counters and linked Components &amp; Spare Parts by the difference.
+          </p>
         </div>
       </ModalShell>
 
@@ -1924,10 +2025,15 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
         }
       >
         <div className="space-y-3 text-xs">
-          <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)]">
+          <div className="p-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] space-y-1">
             <div className="font-semibold text-[var(--text-primary)]">
               {resolvingBd?.failureMode}
             </div>
+            {resolvingBd?.workDescription && (
+              <div className="text-xs text-[var(--text-secondary)]">
+                Work Description: {resolvingBd.workDescription}
+              </div>
+            )}
           </div>
           <div>
             <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">

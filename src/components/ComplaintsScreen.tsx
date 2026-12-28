@@ -122,7 +122,7 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
     );
     setTransitionVerifiedBy(
       nextStage === 'Production Verification'
-        ? item.verifiedByProduction || 'Production Shift Supervisor'
+        ? item.verifiedByProduction || 'Section Incharge'
         : item.verifiedByProduction || ''
     );
     setTransitionError(null);
@@ -224,15 +224,15 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
             : undefined
         }
         rightSlot={
-          <span className="text-[11px] font-mono-tech text-[var(--text-secondary)] tabular-nums">
+          <span className="text-xs font-mono-tech text-[var(--text-secondary)] tabular-nums">
             {filteredComplaints.length} Ticket{filteredComplaints.length === 1 ? '' : 's'}
           </span>
         }
       />
 
       <PageHeader
-        title="Shop-Floor Complaints Pipeline"
-        description="Track production complaints step by step: New → Assigned → Work Progress → Production Verification."
+        title="Shop-Floor Complaints"
+        description="Track complaints from submission through verification."
         icon={<ShieldAlert className="w-5 h-5" />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -254,7 +254,7 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
             <button
               type="button"
               onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Raise Complaint</span>
@@ -268,14 +268,14 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
         <button
           type="button"
           onClick={() => setActiveMobileStage('ALL')}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 min-h-[40px] border transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] text-xs font-semibold whitespace-nowrap shrink-0 min-h-[40px] border transition-colors cursor-pointer ${
             activeMobileStage === 'ALL'
-              ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
+              ? 'bg-[var(--accent-color)] text-[var(--on-accent)] border-[var(--accent-color)]'
               : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)]'
           }`}
         >
           <span>All Stages</span>
-          <span className="font-mono-tech text-[11px] tabular-nums opacity-80">
+          <span className="font-mono-tech text-xs tabular-nums opacity-80">
             ({filteredComplaints.length})
           </span>
         </button>
@@ -287,15 +287,15 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
               key={stage}
               type="button"
               onClick={() => setActiveMobileStage(stage)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 min-h-[40px] border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] text-xs font-semibold whitespace-nowrap shrink-0 min-h-[40px] border transition-colors cursor-pointer ${
                 active
-                  ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
+                  ? 'bg-[var(--accent-color)] text-[var(--on-accent)] border-[var(--accent-color)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)]'
               }`}
             >
-              <span className="font-mono-tech text-[11px]">0{idx + 1}</span>
+              <span className="font-mono-tech text-xs">0{idx + 1}</span>
               <span>{stage}</span>
-              <span className="font-mono-tech text-[11px] tabular-nums opacity-80">({count})</span>
+              <span className="font-mono-tech text-xs tabular-nums opacity-80">({count})</span>
             </button>
           );
         })}
@@ -310,7 +310,7 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
             description={
               machineFilterId
                 ? 'This machine has no open or historical complaints logged.'
-                : 'Production supervisors can raise machine complaints here to start maintenance triage.'
+                : 'Section Incharges can raise machine complaints here to start maintenance triage.'
             }
             actionLabel="Raise Complaint"
             onAction={openCreateModal}
@@ -327,14 +327,14 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
               <div key={stage} className="cmms-card overflow-hidden flex flex-col">
                 <div className="px-4 py-3 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
+                    <span className="font-mono-tech text-xs font-semibold text-[var(--accent-text)]">
                       0{stageIndex + 1}
                     </span>
-                    <span className="text-xs font-bold text-[var(--text-heading)] truncate">
+                    <span className="text-xs font-semibold text-[var(--text-heading)] truncate">
                       {stage}
                     </span>
                   </div>
-                  <span className="font-mono-tech text-[11px] font-bold px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] tabular-nums">
+                  <span className="font-mono-tech text-xs font-semibold px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] tabular-nums">
                     {items.length}
                   </span>
                 </div>
@@ -346,69 +346,58 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
                 ) : (
                   <div className="divide-y divide-[var(--border-color)]">
                     {items.map((item) => (
-                      <div key={item.id} className="p-4 space-y-3 hover:bg-[var(--bg-secondary)]/30 transition-colors">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono-tech text-xs font-bold text-[var(--accent-text)]">
-                            {item.complaintCode}
-                          </span>
+                      <div key={item.id} className="p-4 space-y-2.5 hover:bg-[var(--bg-secondary)]/30 transition-colors">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-semibold text-[var(--text-heading)] leading-snug">
+                              {item.title}
+                            </div>
+                            <div className="font-mono-tech text-xs text-[var(--text-muted)] mt-0.5">
+                              {item.complaintCode}
+                            </div>
+                          </div>
                           <StatusBadge tone={getPriorityTone(item.priority)}>
                             {item.priority}
                           </StatusBadge>
                         </div>
 
-                        <div>
-                          <div className="text-sm font-bold text-[var(--text-primary)] leading-snug">
-                            {item.title}
-                          </div>
-                          <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-                            {item.description}
-                          </p>
+                        <p className="text-xs text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+                          {item.description}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)] pt-1">
+                          {onOpenMachineFolder ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenMachineFolder(item.machineId)}
+                              className="inline-flex items-center gap-1 font-mono-tech font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+                              title="Open Machine Folder"
+                            >
+                              <Cpu className="w-3 h-3" />
+                              <span>{getMachineCode(item.machineId)}</span>
+                            </button>
+                          ) : (
+                            <span className="font-mono-tech font-semibold text-[var(--text-primary)]">
+                              {getMachineCode(item.machineId)}
+                            </span>
+                          )}
+                          <span>&middot;</span>
+                          <span className="truncate">{getSectionName(item.sectionId)}</span>
+                          <span>&middot;</span>
+                          <span className="truncate">{item.assignedTo || 'Unassigned'}</span>
                         </div>
 
-                        <div className="pt-2 border-t border-[var(--border-color)] space-y-1.5 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[var(--text-muted)]">Machine:</span>
-                            {onOpenMachineFolder ? (
-                              <button
-                                type="button"
-                                onClick={() => onOpenMachineFolder(item.machineId)}
-                                className="inline-flex items-center gap-1 font-mono-tech font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
-                                title="Open Machine Folder"
-                              >
-                                <Cpu className="w-3 h-3" />
-                                <span>{getMachineCode(item.machineId)}</span>
-                              </button>
-                            ) : (
-                              <span className="font-mono-tech font-semibold text-[var(--text-primary)]">
-                                {getMachineCode(item.machineId)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[var(--text-muted)]">Section:</span>
-                            <span className="text-[var(--text-secondary)] truncate">
-                              {getSectionName(item.sectionId)}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[var(--text-muted)]">Assigned:</span>
-                            <span className="text-[var(--text-primary)] font-medium truncate">
-                              {item.assignedTo || 'Unassigned'}
-                            </span>
-                          </div>
-                          {item.workNotes && (
-                            <p className="text-[11px] text-[var(--text-secondary)] pt-1 border-t border-[var(--border-color)]/60">
-                              <span className="font-semibold text-[var(--text-primary)]">Notes: </span>
-                              {item.workNotes}
-                            </p>
-                          )}
-                        </div>
+                        {item.workNotes && (
+                          <p className="text-xs text-[var(--text-secondary)] line-clamp-1">
+                            {item.workNotes}
+                          </p>
+                        )}
 
                         {stageIndex < STAGES.length - 1 ? (
                           <button
                             type="button"
                             onClick={() => openTransitionModal(item)}
-                            className="w-full py-2 px-3 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px] transition-colors cursor-pointer"
+                            className="w-full py-2 px-3 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px] transition-colors cursor-pointer"
                           >
                             <span>Advance to {STAGES[stageIndex + 1]}</span>
                             <ArrowRight className="w-3.5 h-3.5" />
@@ -543,7 +532,7 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
                 <button
                   type="button"
                   onClick={handleNextCreateStep}
-                  className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] cursor-pointer"
+                  className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] cursor-pointer"
                 >
                   Next: Symptom Details
                 </button>
@@ -604,7 +593,7 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] disabled:opacity-60 cursor-pointer"
+                  className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] disabled:opacity-60 cursor-pointer"
                 >
                   {submitting ? 'Submitting...' : 'Submit Complaint'}
                 </button>
@@ -657,13 +646,13 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
           {transitionTargetStage === 'Production Verification' && (
             <div>
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                Verified By (Production Supervisor) *
+                Verified By (Section Incharge) *
               </label>
               <input
                 required
                 value={transitionVerifiedBy}
                 onChange={(e) => setTransitionVerifiedBy(e.target.value)}
-                placeholder="e.g. Supervisor Karim (Line 2)"
+                placeholder="e.g. Section Incharge Karim (Line 2)"
                 className="cmms-input"
               />
             </div>
@@ -680,7 +669,7 @@ export const ComplaintsScreen: React.FC<ComplaintsScreenProps> = ({
             <button
               type="submit"
               disabled={advancingBusy}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] disabled:opacity-60 cursor-pointer"
             >
               <UserCheck className="w-4 h-4" />
               <span>

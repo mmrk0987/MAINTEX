@@ -47,9 +47,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
-          "description": "Engineering/management role or user-entered custom industry role"
+          "description": "Engineering/management role (including Department Head with full cross-section access) or user-entered custom industry role"
         },
         "departmentId": { "type": "number" },
+        "assignedSectionIds": { "type": "array" },
+        "inviteToken": { "type": "string", "maxLength": 128 },
         "phone": { "type": "string", "maxLength": 40 },
         "shift": { "type": "string", "minLength": 1, "maxLength": 80 },
         "rlsPolicyLevel": { "type": "string", "enum": ["FULL_RLS_SUPERUSER", "COMPANY_RLS_SCOPED", "SUSPENDED_ACCOUNT"] },
@@ -99,6 +101,7 @@
         "purchaseHistory": { "type": "array" },
         "activityLogs": { "type": "array" },
         "documents": { "type": "array" },
+        "customRoles": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -125,6 +128,62 @@
         "purchaseHistory",
         "activityLogs",
         "documents",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SectionInvite": {
+      "title": "SectionInvite",
+      "description": "Reusable section-specific invite link token created by a company creator or admin to prevent duplicate companies and scope joined members to a section.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sectionId": { "type": "number" },
+        "sectionCode": { "type": "string", "maxLength": 64 },
+        "sectionName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "defaultRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "token",
+        "companyCode",
+        "companyName",
+        "sectionId",
+        "sectionCode",
+        "sectionName",
+        "defaultRole",
+        "createdByUid",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyInvite": {
+      "title": "CompanyInvite",
+      "description": "Reusable company-wide invite link token (no section lock) created by a company owner or admin (including Department Head) with an explicitly assigned role.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "defaultRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "token",
+        "companyCode",
+        "companyName",
+        "defaultRole",
+        "createdByUid",
+        "active",
         "createdAt",
         "updatedAt"
       ]
@@ -233,6 +292,128 @@
         "sentBy",
         "createdAt"
       ]
+    },
+    "UserWorkspaceMeta": {
+      "title": "UserWorkspaceMeta",
+      "description": "Per-user local-first workspace metadata including acknowledged Firestore rules version and monthly PDF report preferences.",
+      "type": "object",
+      "properties": {
+        "acknowledgedRulesVersion": { "type": "string", "maxLength": 64 },
+        "monthlyReportEnabled": { "type": "boolean" },
+        "monthlyReportEmail": { "type": "string", "maxLength": 200 },
+        "lastMonthlyReportMonth": { "type": "string", "maxLength": 7, "pattern": "^([0-9]{4}-[0-9]{2})?$" },
+        "lastMonthlyReportSentAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "minLength": 10, "maxLength": 64 }
+      },
+      "required": [
+        "acknowledgedRulesVersion",
+        "monthlyReportEnabled",
+        "monthlyReportEmail",
+        "lastMonthlyReportMonth",
+        "updatedAt"
+      ]
+    },
+    "UserWorkspaceRecord": {
+      "title": "UserWorkspaceRecord",
+      "description": "Normalized local-first CMMS record stored under /users/{userId}/{collectionName}/{recordId} with bounded strings, non-negative numeric checks, and ISO date/updatedAt fields.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "updatedAt": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 300 },
+        "title": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "maxLength": 80 },
+        "operatingHours": { "type": "number" },
+        "lifetimeHours": { "type": "number" },
+        "runningHours": { "type": "number" },
+        "healthScore": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "estimatedTotalCost": { "type": "number" },
+        "costIncurred": { "type": "number" },
+        "quantityOnHand": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "lastResetAt": { "type": "string", "maxLength": 64 },
+        "lastReplacedAt": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "installedDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "eventDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "nextDueDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+      },
+      "required": ["id", "updatedAt"]
+    },
+    "EnergyReading": {
+      "title": "EnergyReading",
+      "description": "Daily 6:00 AM-to-6:00 AM Engine cumulative meter reading in MWh stored as exact integer kWh with validated delta.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "machineId": { "type": "number" },
+        "sectionId": { "type": "number" },
+        "reportDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "readingDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "closingMwhText": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[0-9]+(\\.[0-9]{1,3})?$" },
+        "closingKwh": { "type": "number" },
+        "openingKwh": { "type": "number" },
+        "deltaKwh": { "type": "number" },
+        "entryKind": { "type": "string", "enum": ["daily", "baseline", "reset"] },
+        "preResetFinalKwh": { "type": "number" },
+        "newMeterStartKwh": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "enteredByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enteredByEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "enteredByName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "companyCode",
+        "machineId",
+        "sectionId",
+        "reportDate",
+        "readingDate",
+        "closingMwhText",
+        "closingKwh",
+        "entryKind",
+        "notes",
+        "enteredByUid",
+        "enteredByEmail",
+        "enteredByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EnergyReportSetting": {
+      "title": "EnergyReportSetting",
+      "description": "Customizable greeting, Unit header, formatting preference, and engine report display labels per section or plant-wide scope.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "companyCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "scopeKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "greeting": { "type": "string", "maxLength": 100 },
+        "unitLabel": { "type": "string", "maxLength": 100 },
+        "includeBoldMarkers": { "type": "boolean" },
+        "plantGrouping": { "type": "string", "enum": ["grouped", "combined"] },
+        "labelOverrides": { "type": "object" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "companyCode",
+        "scopeKey",
+        "greeting",
+        "unitLabel",
+        "includeBoldMarkers",
+        "plantGrouping",
+        "labelOverrides",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -248,6 +429,22 @@
       "schema": { "$ref": "#/entities/CompanyWorkspace" },
       "description": "Real-time operational CMMS data document per company (docId = state)."
     },
+    "/companies/{companyCode}/sectionInvites/{token}": {
+      "schema": { "$ref": "#/entities/SectionInvite" },
+      "description": "Reusable section-scoped invite link tokens authored by company creator or admins."
+    },
+    "/companies/{companyCode}/companyInvites/{token}": {
+      "schema": { "$ref": "#/entities/CompanyInvite" },
+      "description": "Reusable company-wide invite link tokens (no section lock) with assigned role authored by company creator or admins."
+    },
+    "/companies/{companyCode}/energyReadings/{readingId}": {
+      "schema": { "$ref": "#/entities/EnergyReading" },
+      "description": "Scalable daily 6:00 AM-to-6:00 AM Engine MWh readings (stored as exact integer kWh) keyed by {machineId}_{reportDate}."
+    },
+    "/companies/{companyCode}/energySettings/{settingId}": {
+      "schema": { "$ref": "#/entities/EnergyReportSetting" },
+      "description": "Section-wise and plant-wide Daily Energy Report template headers and engine display labels."
+    },
     "/updateRequests/{requestId}": {
       "schema": { "$ref": "#/entities/UpdateRequest" },
       "description": "Plant user feature/update requests tracked by Super Admin."
@@ -259,6 +456,86 @@
     "/emailBroadcasts/{broadcastId}": {
       "schema": { "$ref": "#/entities/EmailBroadcast" },
       "description": "Super Admin mass email broadcast audit records."
+    },
+    "/users/{userId}/meta/workspace": {
+      "schema": { "$ref": "#/entities/UserWorkspaceMeta" },
+      "description": "Per-user metadata: acknowledged rules version and monthly 1st PDF email preferences."
+    },
+    "/users/{userId}/departments/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored departments collection."
+    },
+    "/users/{userId}/sections/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored sections collection."
+    },
+    "/users/{userId}/machines/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored machines & engines collection."
+    },
+    "/users/{userId}/components/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored machine components collection."
+    },
+    "/users/{userId}/spareParts/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored spare parts catalog collection."
+    },
+    "/users/{userId}/breakdownLogs/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored breakdown logs collection."
+    },
+    "/users/{userId}/dailyMaintenance/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored daily maintenance logs collection."
+    },
+    "/users/{userId}/preventiveSchedules/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored preventive maintenance schedules collection."
+    },
+    "/users/{userId}/machineHistory/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored machine maintenance history collection."
+    },
+    "/users/{userId}/complaints/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored 4-stage complaints collection."
+    },
+    "/users/{userId}/spareStock/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored spare stock balances collection."
+    },
+    "/users/{userId}/stockIssues/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored stock issues collection."
+    },
+    "/users/{userId}/stockReceives/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored stock receives (GRN) collection."
+    },
+    "/users/{userId}/lowStockAlerts/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored low stock alerts collection."
+    },
+    "/users/{userId}/requisitions/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored purchase requisitions collection."
+    },
+    "/users/{userId}/approvals/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored procurement approvals collection."
+    },
+    "/users/{userId}/purchaseHistory/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored purchase history collection."
+    },
+    "/users/{userId}/activityLogs/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored activity logs collection."
+    },
+    "/users/{userId}/documents/{recordId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRecord" },
+      "description": "Per-user mirrored documents collection."
     }
   }
 }

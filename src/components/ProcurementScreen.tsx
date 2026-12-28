@@ -182,21 +182,21 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
         ]}
         onBack={onNavigate ? () => onNavigate('dashboard') : undefined}
         rightSlot={
-          <span className="text-[11px] font-mono-tech text-[var(--text-secondary)] tabular-nums">
+          <span className="text-xs font-mono-tech text-[var(--text-secondary)] tabular-nums">
             {pendingCount} Pending PR &middot; {data.purchaseHistory.length} POs
           </span>
         }
       />
 
       <PageHeader
-        title="Procurement & Purchase Orders"
-        description="Raise spare part purchase requisitions, review approvals, and track dispatched vendor POs."
+        title="Procurement & PO"
+        description="Requisitions, approvals, and purchase orders."
         icon={<ShoppingCart className="w-5 h-5" />}
         actions={
           <button
             type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>New Requisition</span>
@@ -233,17 +233,17 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id as any)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors border min-h-[42px] cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-[6px] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors border min-h-[42px] cursor-pointer ${
                 active
-                  ? 'bg-[var(--accent-color)] text-white border-[var(--accent-color)]'
+                  ? 'bg-[var(--accent-color)] text-[var(--on-accent)] border-[var(--accent-color)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{tab.label}</span>
               <span
-                className={`font-mono-tech text-[11px] px-1.5 py-0.5 rounded tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-[var(--bg-secondary)] text-[var(--text-primary)]'
+                className={`font-mono-tech text-xs px-1.5 py-0.5 rounded tabular-nums ${
+                  active ? 'bg-black/15 text-[var(--on-accent)]' : 'bg-[var(--bg-secondary)] text-[var(--text-primary)]'
                 }`}
               >
                 {tab.count}
@@ -272,22 +272,23 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                     const isPending =
                       req.status === 'Pending Approval' || req.status === 'Pending';
                     return (
-                      <div key={req.id} className="p-4 space-y-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono-tech font-bold text-[var(--accent-text)]">
-                            {req.reqNumber}
-                          </span>
+                      <div key={req.id} className="p-4 space-y-2 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-semibold text-[var(--text-heading)]">
+                              {req.itemDescription}
+                            </div>
+                            <div className="font-mono-tech text-xs text-[var(--text-muted)]">
+                              {req.reqNumber} &middot; {req.requestedBy}
+                            </div>
+                          </div>
                           <StatusBadge tone={req.urgency === 'Emergency' ? 'critical' : 'warning'}>
                             {req.urgency}
                           </StatusBadge>
                         </div>
-                        <div className="font-semibold text-[var(--text-primary)]">
-                          {req.itemDescription}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--text-secondary)] font-mono-tech tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] font-mono-tech tabular-nums">
                           <span>Qty: {req.requestedQty}</span>
-                          <span>Est: ${req.estimatedTotalCost.toLocaleString()}</span>
-                          <span>By: {req.requestedBy}</span>
+                          <span>${req.estimatedTotalCost.toLocaleString()}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-1">
                           <StatusBadge tone={getReqStatusTone(req.status)}>{req.status}</StatusBadge>
@@ -295,10 +296,10 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                             <button
                               type="button"
                               onClick={() => openReviewModal(req)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[36px] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[34px] cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Review PR</span>
+                              <span>Review</span>
                             </button>
                           )}
                         </div>
@@ -310,14 +311,12 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                        <th className="py-3 px-4">PR Number</th>
-                        <th className="py-3 px-4">Item Description</th>
-                        <th className="py-3 px-4">Qty</th>
-                        <th className="py-3 px-4">Est. Total Cost</th>
+                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-muted)]">
+                        <th className="py-3 px-4">Item &amp; PR</th>
+                        <th className="py-3 px-4 text-right">Qty</th>
+                        <th className="py-3 px-4 text-right">Est. Cost</th>
                         <th className="py-3 px-4">Urgency</th>
-                        <th className="py-3 px-4">Requested By</th>
-                        <th className="py-3 px-4">Status & Action</th>
+                        <th className="py-3 px-4 text-right">Status &amp; Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-color)] text-xs">
@@ -326,28 +325,27 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                           req.status === 'Pending Approval' || req.status === 'Pending';
                         return (
                           <tr key={req.id} className="hover:bg-[var(--bg-secondary)]/50 transition-colors">
-                            <td className="py-3.5 px-4 font-mono-tech font-bold text-[var(--accent-text)]">
-                              {req.reqNumber}
+                            <td className="py-3 px-4">
+                              <div className="text-sm font-semibold text-[var(--text-heading)]">
+                                {req.itemDescription}
+                              </div>
+                              <div className="text-xs font-mono-tech text-[var(--text-muted)]">
+                                {req.reqNumber} &middot; {req.requestedBy}
+                              </div>
                             </td>
-                            <td className="py-3.5 px-4 font-medium text-[var(--text-primary)]">
-                              {req.itemDescription}
-                            </td>
-                            <td className="py-3.5 px-4 font-mono-tech text-[var(--text-primary)] tabular-nums">
+                            <td className="py-3 px-4 text-right font-mono-tech text-[var(--text-primary)] tabular-nums">
                               {req.requestedQty}
                             </td>
-                            <td className="py-3.5 px-4 font-mono-tech font-bold text-[var(--text-primary)] tabular-nums">
+                            <td className="py-3 px-4 text-right font-mono-tech font-semibold text-[var(--text-primary)] tabular-nums">
                               ${req.estimatedTotalCost.toLocaleString()}
                             </td>
-                            <td className="py-3.5 px-4">
+                            <td className="py-3 px-4">
                               <StatusBadge tone={req.urgency === 'Emergency' ? 'critical' : 'warning'}>
                                 {req.urgency}
                               </StatusBadge>
                             </td>
-                            <td className="py-3.5 px-4 text-[var(--text-secondary)]">
-                              {req.requestedBy}
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <div className="flex items-center gap-2">
+                            <td className="py-3 px-4">
+                              <div className="flex items-center justify-end gap-2">
                                 <StatusBadge tone={getReqStatusTone(req.status)}>
                                   {req.status}
                                 </StatusBadge>
@@ -355,7 +353,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => openReviewModal(req)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-[11px] font-semibold cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold cursor-pointer"
                                   >
                                     <CheckCircle2 className="w-3 h-3" />
                                     <span>Review</span>
@@ -390,7 +388,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                     return (
                       <div key={ap.id} className="p-4 space-y-2 text-xs">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono-tech font-bold text-[var(--accent-text)]">
+                          <span className="font-mono-tech font-semibold text-[var(--accent-text)]">
                             {req?.reqNumber || `REQ-${ap.requisitionId}`}
                           </span>
                           <StatusBadge tone={ap.decision === 'Rejected' ? 'critical' : 'success'}>
@@ -409,7 +407,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-secondary)]">
                         <th className="py-3 px-4">Requisition Ref</th>
                         <th className="py-3 px-4">Approver</th>
                         <th className="py-3 px-4">Role</th>
@@ -422,7 +420,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                         const req = data.requisitions.find((r) => r.id === ap.requisitionId);
                         return (
                           <tr key={ap.id} className="hover:bg-[var(--bg-secondary)]/50 transition-colors">
-                            <td className="py-3.5 px-4 font-mono-tech font-bold text-[var(--accent-text)]">
+                            <td className="py-3.5 px-4 font-mono-tech font-semibold text-[var(--accent-text)]">
                               {req?.reqNumber || `REQ-${ap.requisitionId}`}
                             </td>
                             <td className="py-3.5 px-4 font-medium text-[var(--text-primary)]">
@@ -462,7 +460,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                   {data.purchaseHistory.map((po) => (
                     <div key={po.id} className="p-4 space-y-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono-tech font-bold text-[var(--accent-text)]">
+                        <span className="font-mono-tech font-semibold text-[var(--accent-text)]">
                           {po.poNumber}
                         </span>
                         <StatusBadge tone={po.deliveryStatus === 'Delivered' ? 'success' : 'info'}>
@@ -472,7 +470,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                       <div className="font-semibold text-[var(--text-primary)]">{po.vendorName}</div>
                       <div className="text-[var(--text-secondary)]">{po.itemsSummary}</div>
                       <div className="flex items-center justify-between font-mono-tech text-[var(--text-secondary)] tabular-nums">
-                        <span className="font-bold text-[var(--text-primary)]">
+                        <span className="font-semibold text-[var(--text-primary)]">
                           ${po.totalAmount.toLocaleString()}
                         </span>
                         <span>{po.orderDate}</span>
@@ -484,7 +482,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      <tr className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)] text-xs font-medium text-[var(--text-secondary)]">
                         <th className="py-3 px-4">PO Number</th>
                         <th className="py-3 px-4">Vendor Name</th>
                         <th className="py-3 px-4">Items Summary</th>
@@ -496,7 +494,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                     <tbody className="divide-y divide-[var(--border-color)] text-xs">
                       {data.purchaseHistory.map((po) => (
                         <tr key={po.id} className="hover:bg-[var(--bg-secondary)]/50 transition-colors">
-                          <td className="py-3.5 px-4 font-mono-tech font-bold text-[var(--accent-text)]">
+                          <td className="py-3.5 px-4 font-mono-tech font-semibold text-[var(--accent-text)]">
                             {po.poNumber}
                           </td>
                           <td className="py-3.5 px-4 font-medium text-[var(--text-primary)]">
@@ -505,7 +503,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                           <td className="py-3.5 px-4 text-[var(--text-secondary)]">
                             {po.itemsSummary}
                           </td>
-                          <td className="py-3.5 px-4 font-mono-tech font-bold text-[var(--text-primary)] tabular-nums">
+                          <td className="py-3.5 px-4 font-mono-tech font-semibold text-[var(--text-primary)] tabular-nums">
                             ${po.totalAmount.toLocaleString()}
                           </td>
                           <td className="py-3.5 px-4 font-mono-tech text-[var(--text-secondary)]">
@@ -642,7 +640,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                 <button
                   type="button"
                   onClick={handleNextCreateStep}
-                  className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] cursor-pointer"
+                  className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] cursor-pointer"
                 >
                   Next: Quantity & Cost
                 </button>
@@ -719,7 +717,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-4 py-2 rounded-lg bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold min-h-[42px] disabled:opacity-60 cursor-pointer"
+                  className="px-4 py-2 rounded-[6px] bg-[var(--accent-color)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] text-xs font-semibold min-h-[42px] disabled:opacity-60 cursor-pointer"
                 >
                   {submitting ? 'Submitting...' : 'Submit Requisition'}
                 </button>
@@ -745,7 +743,7 @@ export const ProcurementScreen: React.FC<ProcurementScreenProps> = ({
             <span className="text-[var(--text-secondary)]">
               Qty: <strong className="text-[var(--text-primary)]">{reviewingReq?.requestedQty}</strong>
             </span>
-            <span className="font-mono-tech font-bold text-[var(--text-heading)] tabular-nums">
+            <span className="font-mono-tech font-semibold text-[var(--text-heading)] tabular-nums">
               Est. ${reviewingReq?.estimatedTotalCost.toLocaleString()}
             </span>
           </div>

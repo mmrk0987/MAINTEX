@@ -26,26 +26,58 @@ import {
   OFFICIAL_SENDER_NAME,
   PLANT_ROLES,
   PLANT_SHIFTS,
+  type CompanyInvite,
   type PlantStateData,
   type PlantUser,
+  type SectionInvite,
   SUPER_ADMIN_EMAILS,
   type SuperAdminOverviewData,
   type UpdateRequestItem,
+  applyMachineRunningHourDelta,
+  canEditSectionForUser,
+  commitMachineAndLinkedSessionHours,
   computeRunningHourPmStatus,
+  generateDuplicateAssetEntries,
   getEffectiveMachineRunningHours,
+  getSparePartParentMachineId,
   isAdminRoleName,
+  isMemberSectionScoped,
+  mergeAvailableRoles,
+  moveOrderedSubset,
+  moveSparePartOrdered,
   normalizeShiftLabel,
   sanitizeAssetType,
   sanitizePlantRole,
 } from '../types.ts';
-import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  isOfflineOrUnavailableError,
+  OperationType,
+  retryFirestoreNetwork,
+} from './firebase.ts';
+
+async function getDocWithOfflineRetry(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDoc(ref);
+  } catch (err) {
+    if (!isOfflineOrUnavailableError(err)) {
+      throw err;
+    }
+    await retryFirestoreNetwork();
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return await getDoc(ref);
+  }
+}
 
 const CLIENT_BOOT_MS = Date.now();
 const VALID_COMPANY_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const inFlightEnsurePromises = new Map<string, Promise<PlantStateData>>();
 
 export function isFirestoreReadyForAuth(): boolean {
-  return Boolean(auth.currentUser && auth.currentUser.emailVerified);
+  return Boolean(isFirebaseConfigured && auth?.currentUser && auth.currentUser.emailVerified);
 }
 
 export function normalizeCompanyCodeForDoc(raw?: string | null): string {
@@ -83,17 +115,7 @@ function sanitizeRole(role?: string | null): string {
   return sanitizePlantRole(role);
 }
 
-function commitMachineElapsedHours(mch: Machine, nowMs: number = Date.now()) {
-  if (mch.status === 'Running' && mch.lastStartedAt) {
-    const startedMs = Date.parse(mch.lastStartedAt);
-    if (!Number.isNaN(startedMs) && nowMs > startedMs) {
-      const elapsedHours = (nowMs - startedMs) / 3600000;
-      mch.operatingHours =
-        Math.round(((Number(mch.operatingHours) || 0) + elapsedHours) * 10000) / 10000;
-    }
-    mch.lastStartedAt = new Date(nowMs).toISOString();
-  }
-}
+// Session commit helper imported from ../types.ts (commitMachineAndLinkedSessionHours)
 
 function stripUndefinedDeep<T>(value: T): T {
   if (typeof value === 'number') {
@@ -114,7 +136,30 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+function normalizeCustomRolesList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const presetLower = new Set((PLANT_ROLES as readonly string[]).map((r) => r.toLowerCase()));
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, 80);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (presetLower.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function addRoleToCustomRoles(current: string[] | undefined, role: string): string[] {
+  return normalizeCustomRolesList([...(current || []), role]);
+}
+
 function buildWorkspaceArraysPayload(state: Partial<PlantStateData>) {
+  const customRoles = normalizeCustomRolesList(state.customRoles);
   return stripUndefinedDeep({
     departments: (state.departments || []).slice(0, 200),
     users: (state.users || []).slice(0, 300),
@@ -136,6 +181,7 @@ function buildWorkspaceArraysPayload(state: Partial<PlantStateData>) {
     purchaseHistory: (state.purchaseHistory || []).slice(0, 500),
     activityLogs: (state.activityLogs || []).slice(0, 250),
     documents: (state.documents || []).slice(0, 500),
+    ...(customRoles.length > 0 ? { customRoles } : {}),
   });
 }
 
@@ -173,14 +219,18 @@ function mapWorkspaceDocToPlantState(
   wsData: any,
   currentUserDoc?: PlantUser,
   announcements: GlobalAnnouncementItem[] = [],
-  updateRequests: UpdateRequestItem[] = []
+  updateRequests: UpdateRequestItem[] = [],
+  companyOwnerUid?: string
 ): PlantStateData {
   const arrays = buildWorkspaceArraysPayload(wsData || {});
+  const customRoles = normalizeCustomRolesList(wsData?.customRoles);
   return {
     currentUser: currentUserDoc || arrays.users[0],
     updateRequests,
     globalAnnouncements: announcements,
     ...arrays,
+    customRoles,
+    companyOwnerUid,
     syncedAt: toIsoString(wsData?.updatedAt),
   };
 }
@@ -191,6 +241,11 @@ export async function ensureCompanyAndMemberInFirestore(params: {
   selectedRole?: string;
   selectedShift?: string;
   starterSeed?: Partial<PlantStateData>;
+  inviteToken?: string;
+  inviteScope?: 'section' | 'company';
+  expectedSectionId?: number;
+  explicitRoleChange?: boolean;
+  onSyncWarning?: (err: unknown) => void;
 }): Promise<PlantStateData> {
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.email) {
@@ -207,7 +262,7 @@ export async function ensureCompanyAndMemberInFirestore(params: {
     );
   }
 
-  const dedupeKey = `${companyCode}::${fbUser.uid}`;
+  const dedupeKey = `${companyCode}::${fbUser.uid}::${params.inviteToken || ''}::${params.explicitRoleChange ? params.selectedRole || '' : ''}`;
   const existingPromise = inFlightEnsurePromises.get(dedupeKey);
   if (existingPromise) {
     return existingPromise;
@@ -225,14 +280,17 @@ export async function ensureCompanyAndMemberInFirestore(params: {
     const rlsPolicyLevel = isAdminRoleName(role)
       ? 'FULL_RLS_SUPERUSER'
       : 'COMPANY_RLS_SCOPED';
+    const cleanInviteToken = (params.inviteToken || '').trim().slice(0, 128);
 
     const companyRef = doc(db, 'companies', companyCode);
     const memberRef = doc(db, 'companies', companyCode, 'members', fbUser.uid);
     const workspaceRef = doc(db, 'companies', companyCode, 'workspace', 'state');
 
     let companySnap;
+    const memberPrefetchPromise = getDocWithOfflineRetry(memberRef).catch(() => null);
+    const workspacePrefetchPromise = getDocWithOfflineRetry(workspaceRef).catch(() => null);
     try {
-      companySnap = await getDoc(companyRef);
+      companySnap = await getDocWithOfflineRetry(companyRef);
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, `companies/${companyCode}`);
     }
@@ -240,6 +298,9 @@ export async function ensureCompanyAndMemberInFirestore(params: {
     const nowIso = new Date().toISOString();
 
     if (!companySnap.exists()) {
+      if (cleanInviteToken) {
+        throw new Error('This invite link points to a company workspace that no longer exists.');
+      }
       // Brand new company workspace: write CompanyProfile -> PlantMember -> CompanyWorkspace directly via setDoc
       const initialUser: PlantUser = {
         id: 1,
@@ -317,6 +378,7 @@ export async function ensureCompanyAndMemberInFirestore(params: {
       const initialWorkspaceState = buildWorkspaceArraysPayload({
         ...(params.starterSeed || {}),
         users: [initialUser],
+        customRoles: addRoleToCustomRoles(params.starterSeed?.customRoles, role),
         activityLogs: [initialLog, ...(params.starterSeed?.activityLogs || [])],
       });
 
@@ -346,40 +408,118 @@ export async function ensureCompanyAndMemberInFirestore(params: {
           ...initialWorkspaceState,
           updatedAt: nowIso,
         },
-        initialUser
+        initialUser,
+        [],
+        [],
+        fbUser.uid
       );
     }
 
-    // Existing company: ensure current user's member document exists or is updated
-    let memberSnap;
-    try {
-      memberSnap = await getDoc(memberRef);
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.GET,
-        `companies/${companyCode}/members/${fbUser.uid}`
-      );
+    const companyOwnerUid = String(companySnap.data()?.ownerUid || '');
+    const companyStoredName = String(companySnap.data()?.companyName || companyName);
+    const isOwnerOrSuper =
+      companyOwnerUid === fbUser.uid || isSuperAdminEmailAddress(email);
+
+    // Validate invite token (company-wide or section-specific) if joining through a link
+    let verifiedInvite: SectionInvite | null = null;
+    let verifiedCompanyInvite: CompanyInvite | null = null;
+    if (cleanInviteToken) {
+      if (params.inviteScope === 'company' || cleanInviteToken.startsWith('co_')) {
+        verifiedCompanyInvite = await lookupCompanyInviteInFirestore(companyCode, cleanInviteToken);
+        if (!verifiedCompanyInvite || !verifiedCompanyInvite.active) {
+          throw new Error(
+            'This company invite link is invalid or has been revoked by a company admin.'
+          );
+        }
+      } else {
+        verifiedInvite = await lookupSectionInviteInFirestore(companyCode, cleanInviteToken);
+        if (!verifiedInvite || !verifiedInvite.active) {
+          throw new Error(
+            'This section invite link is invalid or has been revoked by the company admin.'
+          );
+        }
+        if (
+          params.expectedSectionId &&
+          params.expectedSectionId > 0 &&
+          Number(verifiedInvite.sectionId) !== Number(params.expectedSectionId)
+        ) {
+          throw new Error(
+            'This invite link is mismatched (section ID does not match token). Clear this invite or ask your Plant Admin for a fresh link.'
+          );
+        }
+      }
+    }
+
+    // Existing company: reuse prefetched member document when available
+    let memberSnap = await memberPrefetchPromise;
+    if (!memberSnap) {
+      try {
+        memberSnap = await getDocWithOfflineRetry(memberRef);
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.GET,
+          `companies/${companyCode}/members/${fbUser.uid}`
+        );
+      }
     }
 
     let currentMemberUser: PlantUser;
     if (!memberSnap.exists()) {
+      let joinRole: string;
+      let joinRlsPolicyLevel: string;
+      let assignedSectionIds: number[] | undefined;
+
+      if (verifiedCompanyInvite) {
+        // Strictly bind role and RLS scope to the company-wide invite document (enforced by Firestore rules)
+        joinRole = sanitizeRole(verifiedCompanyInvite.defaultRole);
+        joinRlsPolicyLevel = isAdminRoleName(joinRole)
+          ? 'FULL_RLS_SUPERUSER'
+          : 'COMPANY_RLS_SCOPED';
+        assignedSectionIds = undefined;
+      } else {
+        const requestedRole = verifiedInvite
+          ? (params.selectedRole && !isAdminRoleName(params.selectedRole)
+              ? sanitizeRole(params.selectedRole)
+              : sanitizeRole(verifiedInvite.defaultRole))
+          : role;
+        joinRole = isOwnerOrSuper && !verifiedInvite
+          ? requestedRole
+          : isAdminRoleName(requestedRole)
+          ? (verifiedInvite?.defaultRole && !isAdminRoleName(verifiedInvite.defaultRole)
+              ? verifiedInvite.defaultRole
+              : 'Technician')
+          : requestedRole;
+        joinRlsPolicyLevel = isOwnerOrSuper && !verifiedInvite
+          ? rlsPolicyLevel
+          : 'COMPANY_RLS_SCOPED';
+        assignedSectionIds = verifiedInvite ? [Number(verifiedInvite.sectionId)] : undefined;
+      }
+
+      const memberPayload: Record<string, any> = {
+        uid: fbUser.uid,
+        email,
+        displayName,
+        companyCode,
+        companyName: companyStoredName,
+        role: joinRole,
+        departmentId: null,
+        phone: '',
+        shift,
+        rlsPolicyLevel: joinRlsPolicyLevel,
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (assignedSectionIds) {
+        memberPayload.assignedSectionIds = assignedSectionIds;
+        memberPayload.inviteToken = cleanInviteToken;
+      } else if (verifiedCompanyInvite) {
+        memberPayload.inviteToken = cleanInviteToken;
+      }
+
       try {
-        await setDoc(memberRef, {
-          uid: fbUser.uid,
-          email,
-          displayName,
-          companyCode,
-          companyName,
-          role,
-          departmentId: null,
-          phone: '',
-          shift,
-          rlsPolicyLevel,
-          status: 'Active',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(memberRef, memberPayload);
       } catch (err) {
         handleFirestoreError(
           err,
@@ -393,12 +533,14 @@ export async function ensureCompanyAndMemberInFirestore(params: {
         email,
         displayName,
         companyCode,
-        companyName,
-        role,
+        companyName: companyStoredName,
+        role: joinRole,
         departmentId: null,
+        assignedSectionIds,
+        inviteToken: verifiedInvite || verifiedCompanyInvite ? cleanInviteToken : undefined,
         phone: '',
         shift,
-        rlsPolicyLevel,
+        rlsPolicyLevel: joinRlsPolicyLevel,
         status: 'Active',
         createdAt: nowIso,
         lastSyncedAt: nowIso,
@@ -408,16 +550,79 @@ export async function ensureCompanyAndMemberInFirestore(params: {
       if (mData.status === 'Suspended') {
         throw new Error('Your account has been suspended for this company workspace.');
       }
-      if (params.selectedRole || params.selectedShift) {
+
+      const existingRole = String(mData.role || PLANT_ROLES[0]);
+      const existingShift = normalizeShiftLabel(mData.shift || PLANT_SHIFTS[0]);
+      const existingRls = String(mData.rlsPolicyLevel || 'COMPANY_RLS_SCOPED');
+      const existingAssignedSections: number[] | undefined = Array.isArray(mData.assignedSectionIds)
+        ? mData.assignedSectionIds.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : undefined;
+      const existingInviteToken: string | undefined =
+        typeof mData.inviteToken === 'string' && mData.inviteToken ? mData.inviteToken : undefined;
+
+      // Determine whether caller wants to update role cleanly and whether Firestore rules allow it
+      // (When an existing member opens a company-wide invite link, keep their current role unchanged.)
+      const canSelfChangeRole =
+        !verifiedCompanyInvite &&
+        (params.explicitRoleChange ||
+          (Boolean(params.selectedRole) &&
+            params.selectedRole!.trim().length > 0 &&
+            sanitizeRole(params.selectedRole) !== existingRole));
+
+      const desiredRole = canSelfChangeRole ? sanitizeRole(params.selectedRole) : existingRole;
+      const isActorCoAdmin = isOwnerOrSuper || isAdminRoleName(existingRole);
+
+      if (verifiedInvite && !isActorCoAdmin) {
+        const targetSectionId = Number(verifiedInvite.sectionId);
+        const alreadyInTargetSection = Boolean(
+          existingAssignedSections && existingAssignedSections.includes(targetSectionId)
+        );
+        if (!alreadyInTargetSection) {
+          throw new Error(
+            `This account is already registered in ${companyStoredName}${
+              existingAssignedSections?.length ? ' under a different section' : ''
+            }. Only a Plant Admin can reassign your section in Users & Roles.`
+          );
+        }
+      }
+      let nextRole = existingRole;
+      let nextRls = existingRls;
+
+      if (canSelfChangeRole && desiredRole !== existingRole) {
+        if (isActorCoAdmin) {
+          nextRole = desiredRole;
+          nextRls = isAdminRoleName(desiredRole) ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED';
+        } else if (!isAdminRoleName(desiredRole) && !isAdminRoleName(existingRole)) {
+          // Non-admin member updating to another non-admin role (allowed by Firestore rules)
+          nextRole = desiredRole;
+          nextRls = 'COMPANY_RLS_SCOPED';
+        } else if (params.explicitRoleChange && isAdminRoleName(desiredRole)) {
+          throw new Error(
+            `Only a company creator or admin can assign the "${desiredRole}" admin role. Ask your plant admin to update your role in Users & Roles.`
+          );
+        }
+      }
+
+      const nextShift = params.selectedShift ? shift : existingShift;
+      const needsMemberUpdate =
+        nextRole !== existingRole ||
+        nextRls !== existingRls ||
+        nextShift !== existingShift ||
+        (mData.displayName || '') !== displayName;
+
+      if (needsMemberUpdate) {
+        const updatePayload: Record<string, any> = {
+          displayName,
+          companyName: mData.companyName || companyStoredName,
+          shift: nextShift,
+          role: nextRole,
+          updatedAt: serverTimestamp(),
+        };
+        if (isActorCoAdmin && nextRls !== existingRls) {
+          updatePayload.rlsPolicyLevel = nextRls;
+        }
         try {
-          await updateDoc(memberRef, {
-            displayName,
-            companyName: mData.companyName || companyName,
-            role,
-            shift,
-            rlsPolicyLevel,
-            updatedAt: serverTimestamp(),
-          });
+          await updateDoc(memberRef, updatePayload);
         } catch (err) {
           handleFirestoreError(
             err,
@@ -426,35 +631,41 @@ export async function ensureCompanyAndMemberInFirestore(params: {
           );
         }
       }
+
       currentMemberUser = {
         id: 1,
         uid: mData.uid,
         email: mData.email,
-        displayName: mData.displayName || displayName,
+        displayName: displayName || mData.displayName,
         companyCode,
-        companyName: mData.companyName || companyName,
-        role: params.selectedRole ? role : mData.role,
+        companyName: mData.companyName || companyStoredName,
+        role: nextRole,
         departmentId: mData.departmentId ?? null,
+        assignedSectionIds: existingAssignedSections,
+        inviteToken: existingInviteToken,
         phone: mData.phone || '',
-        shift: params.selectedShift ? shift : mData.shift,
-        rlsPolicyLevel: params.selectedRole ? rlsPolicyLevel : mData.rlsPolicyLevel,
+        shift: nextShift,
+        rlsPolicyLevel: nextRls,
         status: mData.status || 'Active',
         createdAt: toIsoString(mData.createdAt),
         lastSyncedAt: nowIso,
       };
     }
 
-    // Read or initialize workspace/state
-    let wsSnap;
-    try {
-      wsSnap = await getDoc(workspaceRef);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `companies/${companyCode}/workspace/state`);
+    // Reuse prefetched workspace/state snapshot when available
+    let wsSnap = await workspacePrefetchPromise;
+    if (!wsSnap) {
+      try {
+        wsSnap = await getDocWithOfflineRetry(workspaceRef);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `companies/${companyCode}/workspace/state`);
+      }
     }
 
     if (!wsSnap.exists()) {
       const initialWorkspaceState = buildWorkspaceArraysPayload({
         users: [currentMemberUser],
+        customRoles: addRoleToCustomRoles([], currentMemberUser.role),
         activityLogs: [
           {
             id: 1,
@@ -464,7 +675,7 @@ export async function ensureCompanyAndMemberInFirestore(params: {
             module: 'Workspace',
             action: 'INITIALIZED_FIRESTORE_WORKSPACE',
             entityCode: companyCode,
-            details: `Initialized Firestore operational state for ${companyName}`,
+            details: `Initialized Firestore operational state for ${companyStoredName}`,
             ipAddress: 'Firestore Verified Session',
             createdAt: nowIso,
           },
@@ -488,64 +699,193 @@ export async function ensureCompanyAndMemberInFirestore(params: {
       return mapWorkspaceDocToPlantState(
         companyCode,
         { ...initialWorkspaceState, updatedAt: nowIso },
-        currentMemberUser
+        currentMemberUser,
+        [],
+        [],
+        companyOwnerUid
       );
     }
 
     const wsData = wsSnap.data();
     const existingUsers: PlantUser[] = Array.isArray(wsData.users) ? [...wsData.users] : [];
+    const existingCustomRoles = normalizeCustomRolesList(wsData.customRoles);
+    const updatedCustomRoles = addRoleToCustomRoles(existingCustomRoles, currentMemberUser.role);
+    const customRolesChanged = updatedCustomRoles.length !== existingCustomRoles.length;
+
     const idx = existingUsers.findIndex(
       (u) => u.uid === fbUser.uid || u.email.toLowerCase() === email
     );
+    let usersChanged = false;
     if (idx === -1) {
       const nextUserId =
         existingUsers.reduce((max, u) => (u.id > max ? u.id : max), 0) + 1;
       currentMemberUser.id = nextUserId;
       existingUsers.push(currentMemberUser);
-      const baseArrays = buildWorkspaceArraysPayload(wsData);
-      try {
-        await updateDoc(workspaceRef, {
-          ...baseArrays,
-          users: existingUsers.slice(0, 300),
-          updatedByUid: fbUser.uid,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.UPDATE,
-          `companies/${companyCode}/workspace/state`
-        );
-      }
+      usersChanged = true;
     } else {
       currentMemberUser.id = existingUsers[idx].id || idx + 1;
+      const existingArr = existingUsers[idx].assignedSectionIds || [];
+      const nextArr = currentMemberUser.assignedSectionIds || [];
+      const sectionsChanged = JSON.stringify(existingArr) !== JSON.stringify(nextArr);
       if (
         existingUsers[idx].role !== currentMemberUser.role ||
-        existingUsers[idx].shift !== currentMemberUser.shift
+        existingUsers[idx].shift !== currentMemberUser.shift ||
+        existingUsers[idx].rlsPolicyLevel !== currentMemberUser.rlsPolicyLevel ||
+        sectionsChanged
       ) {
         existingUsers[idx] = {
           ...existingUsers[idx],
           ...currentMemberUser,
         };
-        const baseArrays = buildWorkspaceArraysPayload(wsData);
-        try {
-          await updateDoc(workspaceRef, {
-            ...baseArrays,
-            users: existingUsers.slice(0, 300),
-            updatedByUid: fbUser.uid,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(
-            err,
-            OperationType.UPDATE,
-            `companies/${companyCode}/workspace/state`
-          );
-        }
+        usersChanged = true;
       }
     }
 
-    return mapWorkspaceDocToPlantState(companyCode, wsData, currentMemberUser);
+    const REQUIRED_WS_KEYS = [
+      'companyCode',
+      'updatedByUid',
+      'departments',
+      'users',
+      'sections',
+      'machines',
+      'components',
+      'spareParts',
+      'breakdownLogs',
+      'dailyMaintenance',
+      'preventiveSchedules',
+      'machineHistory',
+      'complaints',
+      'spareStock',
+      'stockIssues',
+      'stockReceives',
+      'lowStockAlerts',
+      'requisitions',
+      'approvals',
+      'purchaseHistory',
+      'activityLogs',
+      'documents',
+      'createdAt',
+      'updatedAt',
+    ];
+    const ALLOWED_WS_KEYS = new Set([...REQUIRED_WS_KEYS, 'customRoles']);
+    const wsKeys = Object.keys(wsData || {});
+    const hasUnexpectedWsKey = wsKeys.some((k) => !ALLOWED_WS_KEYS.has(k));
+    const missingRequiredWsKey = REQUIRED_WS_KEYS.some((k) => !(k in (wsData || {})));
+    const hasBadTimestamp = !(wsData.createdAt instanceof Timestamp) && typeof (wsData.createdAt as any)?.toDate !== 'function';
+    const needsSchemaRepair =
+      wsData.companyCode !== companyCode ||
+      missingRequiredWsKey ||
+      hasUnexpectedWsKey ||
+      hasBadTimestamp;
+
+    const buildWarningError = (err: unknown) =>
+      JSON.stringify({
+        error: err instanceof Error ? err.message : String(err),
+        operationType: OperationType.UPDATE,
+        path: `companies/${companyCode}/workspace/state`,
+        authInfo: {
+          userId: fbUser.uid,
+          email: fbUser.email,
+          emailVerified: fbUser.emailVerified,
+        },
+      });
+
+    if (needsSchemaRepair && isSuperAdminEmailAddress(email)) {
+      const baseArrays = buildWorkspaceArraysPayload({
+        ...wsData,
+        users: existingUsers.slice(0, 300),
+        customRoles: updatedCustomRoles,
+      });
+      try {
+        await setDoc(workspaceRef, {
+          companyCode,
+          updatedByUid: fbUser.uid,
+          ...baseArrays,
+          createdAt: hasBadTimestamp ? serverTimestamp() : wsData.createdAt,
+          updatedAt: serverTimestamp(),
+        });
+        return mapWorkspaceDocToPlantState(
+          companyCode,
+          { ...baseArrays, customRoles: updatedCustomRoles, updatedAt: nowIso },
+          currentMemberUser,
+          [],
+          [],
+          companyOwnerUid
+        );
+      } catch (err) {
+        console.warn('Workspace schema repair skipped due to Firestore rules error:', err);
+        params.onSyncWarning?.(new Error(buildWarningError(err)));
+        return mapWorkspaceDocToPlantState(
+          companyCode,
+          {
+            ...wsData,
+            ...(usersChanged ? { users: stripUndefinedDeep(existingUsers.slice(0, 300)) } : {}),
+            ...(updatedCustomRoles.length > 0 ? { customRoles: updatedCustomRoles } : {}),
+          },
+          currentMemberUser,
+          [],
+          [],
+          companyOwnerUid
+        );
+      }
+    }
+
+    let usersSynced = false;
+    let customRolesSynced = false;
+    const cleanedUsers = stripUndefinedDeep(existingUsers.slice(0, 300));
+
+    if (usersChanged) {
+      try {
+        await updateDoc(workspaceRef, {
+          updatedByUid: fbUser.uid,
+          users: cleanedUsers,
+          updatedAt: serverTimestamp(),
+        });
+        usersSynced = true;
+      } catch (err) {
+        console.warn('Workspace member directory sync rejected by Firestore rules:', err);
+        params.onSyncWarning?.(new Error(buildWarningError(err)));
+      }
+    }
+
+    if (customRolesChanged && updatedCustomRoles.length > 0) {
+      try {
+        await updateDoc(workspaceRef, {
+          updatedByUid: fbUser.uid,
+          customRoles: updatedCustomRoles,
+          updatedAt: serverTimestamp(),
+        });
+        customRolesSynced = true;
+      } catch (err) {
+        console.warn('Workspace customRoles sync rejected by Firestore rules:', err);
+        params.onSyncWarning?.(new Error(buildWarningError(err)));
+      }
+    }
+
+    if (usersChanged || customRolesChanged) {
+      return mapWorkspaceDocToPlantState(
+        companyCode,
+        {
+          ...wsData,
+          ...(usersChanged ? { users: cleanedUsers } : {}),
+          ...(customRolesChanged ? { customRoles: updatedCustomRoles } : {}),
+          updatedAt: usersSynced || customRolesSynced ? nowIso : wsData.updatedAt,
+        },
+        currentMemberUser,
+        [],
+        [],
+        companyOwnerUid
+      );
+    }
+
+    return mapWorkspaceDocToPlantState(
+      companyCode,
+      wsData,
+      currentMemberUser,
+      [],
+      [],
+      companyOwnerUid
+    );
   })();
 
   inFlightEnsurePromises.set(dedupeKey, runPromise);
@@ -561,27 +901,42 @@ export async function loadPlantStateFromFirestore(
   companyNameInput?: string,
   selectedRole?: string,
   selectedShift?: string,
-  starterSeed?: Partial<PlantStateData>
+  starterSeed?: Partial<PlantStateData>,
+  options?: {
+    inviteToken?: string;
+    inviteScope?: 'section' | 'company';
+    expectedSectionId?: number;
+    explicitRoleChange?: boolean;
+    onSyncWarning?: (err: unknown) => void;
+  }
 ): Promise<PlantStateData> {
   const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
   if (!companyCode) {
     return mapWorkspaceDocToPlantState('', {});
   }
-  const baseState = await ensureCompanyAndMemberInFirestore({
-    companyCode,
-    companyName: companyNameInput || companyCode,
-    selectedRole,
-    selectedShift,
-    starterSeed,
-  });
-
   const fbUser = auth.currentUser;
   const email = fbUser?.email || '';
   const isSuper = isSuperAdminEmailAddress(email);
 
-  const [announcements, updateRequests] = await Promise.all([
-    fetchActiveAnnouncementsFromFirestore(companyCode),
-    fetchUpdateRequestsFromFirestore(companyCode, fbUser?.uid || '', isSuper),
+  const [baseState, announcements, updateRequests] = await Promise.all([
+    ensureCompanyAndMemberInFirestore({
+      companyCode,
+      companyName: companyNameInput || companyCode,
+      selectedRole,
+      selectedShift,
+      starterSeed,
+      inviteToken: options?.inviteToken,
+      inviteScope: options?.inviteScope,
+      expectedSectionId: options?.expectedSectionId,
+      explicitRoleChange: options?.explicitRoleChange,
+      onSyncWarning: options?.onSyncWarning,
+    }),
+    fbUser
+      ? fetchActiveAnnouncementsFromFirestore(companyCode).catch(() => [])
+      : Promise.resolve([]),
+    fbUser
+      ? fetchUpdateRequestsFromFirestore(companyCode, fbUser.uid, isSuper).catch(() => [])
+      : Promise.resolve([]),
   ]);
 
   return {
@@ -638,6 +993,7 @@ export function subscribeToPlantWorkspace(
           purchaseHistory: mapped.purchaseHistory,
           activityLogs: mapped.activityLogs,
           documents: mapped.documents,
+          customRoles: mapped.customRoles,
           syncedAt: mapped.syncedAt,
         });
       },
@@ -837,7 +1193,9 @@ export async function mutatePlantWorkspaceInFirestore(
       activeCode,
       payload?.companyName || activeCode,
       payload?.role,
-      payload?.shift
+      payload?.shift,
+      undefined,
+      { explicitRoleChange: Boolean(payload?.role) }
     );
   }
 
@@ -903,12 +1261,27 @@ export async function mutatePlantWorkspaceInFirestore(
     handleFirestoreError(err, OperationType.GET, `companies/${activeCode}/workspace/state`);
   }
 
-  let state: PlantStateData = wsSnap.exists()
-    ? mapWorkspaceDocToPlantState(activeCode, wsSnap.data())
+  const rawWsData = wsSnap.exists() ? wsSnap.data() : null;
+  const rawWsUsers: PlantUser[] = rawWsData && Array.isArray(rawWsData.users) ? rawWsData.users : [];
+  const rawActingUser = rawWsUsers.find(
+    (u) => u.uid === fbUser.uid || u.email?.toLowerCase() === actorEmail
+  );
+
+  let state: PlantStateData = rawWsData
+    ? mapWorkspaceDocToPlantState(activeCode, rawWsData, rawActingUser)
     : await ensureCompanyAndMemberInFirestore({
         companyCode: activeCode,
         companyName: activeCode,
       });
+
+  const actingMember = state.users.find(
+    (u) => u.uid === fbUser.uid || u.email.toLowerCase() === actorEmail
+  );
+  if (actingMember && Array.isArray(actingMember.assignedSectionIds) && actingMember.assignedSectionIds.length > 0 && !isAdminRoleName(actingMember.role)) {
+    const coSnap = await getDoc(doc(db, 'companies', activeCode));
+    state.companyOwnerUid = coSnap.exists() ? String(coSnap.data()?.ownerUid || '') : '';
+    assertCanMutateSection(state, url, method, payload, fbUser.uid, actorEmail);
+  }
 
   const nextId = (arr: { id: number }[]) =>
     arr.reduce((max, item) => (item.id > max ? item.id : max), 0) + 1;
@@ -926,17 +1299,101 @@ export async function mutatePlantWorkspaceInFirestore(
     );
   } else if (url === '/api/departments' && method === 'POST') {
     const id = nextId(state.departments);
-    state.departments.push({ id, companyCode: activeCode, ...payload });
+    const { sectionIds, ...deptFields } = payload || {};
+    state.departments.push({
+      id,
+      companyCode: activeCode,
+      code: String(deptFields.code || ''),
+      name: String(deptFields.name || ''),
+      headName: String(deptFields.headName || ''),
+      location: String(deptFields.location || ''),
+    });
+    const assignedIds = Array.isArray(sectionIds)
+      ? Array.from(
+          new Set(
+            sectionIds
+              .map((sid: any) => Number(sid))
+              .filter((sid: number) => Number.isFinite(sid) && sid > 0)
+          )
+        )
+      : [];
+    let linkedCount = 0;
+    if (assignedIds.length > 0) {
+      const idSet = new Set(assignedIds);
+      state.sections.forEach((sec) => {
+        if (idSet.has(sec.id)) {
+          sec.departmentId = id;
+          linkedCount += 1;
+        }
+      });
+    }
     appendWorkspaceLog(
       state,
       actorEmail,
       'Plant Admin',
       'Organization',
       'CREATED_DEPARTMENT',
-      payload.code,
-      `Created department ${payload.name}`,
+      deptFields.code,
+      linkedCount > 0
+        ? `Created department ${deptFields.name} and assigned ${linkedCount} existing section${linkedCount === 1 ? '' : 's'}`
+        : `Created department ${deptFields.name}`,
       activeCode
     );
+  } else if (/^\/api\/departments\/\d+\/sections$/.test(url) && method === 'POST') {
+    const parts = url.split('/');
+    const deptId = Number(parts[3]) || 0;
+    const dept = state.departments.find((d) => d.id === deptId);
+    if (!dept) {
+      throw new Error('Department not found.');
+    }
+    const addIds = Array.isArray(payload?.addSectionIds)
+      ? new Set(
+          payload.addSectionIds
+            .map((sid: any) => Number(sid))
+            .filter((sid: number) => Number.isFinite(sid) && sid > 0)
+        )
+      : new Set<number>();
+    const removeIds = Array.isArray(payload?.removeSectionIds)
+      ? new Set(
+          payload.removeSectionIds
+            .map((sid: any) => Number(sid))
+            .filter((sid: number) => Number.isFinite(sid) && sid > 0)
+        )
+      : new Set<number>();
+    const addedNames: string[] = [];
+    const removedNames: string[] = [];
+    state.sections.forEach((sec) => {
+      if (addIds.has(sec.id)) {
+        if (sec.departmentId !== deptId) {
+          sec.departmentId = deptId;
+          addedNames.push(sec.name);
+        }
+      } else if (removeIds.has(sec.id)) {
+        if (sec.departmentId === deptId) {
+          sec.departmentId = null;
+          removedNames.push(sec.name);
+        }
+      }
+    });
+    if (addedNames.length > 0 || removedNames.length > 0) {
+      const detailParts: string[] = [];
+      if (addedNames.length > 0) {
+        detailParts.push(`Assigned ${addedNames.join(', ')} to ${dept.name}`);
+      }
+      if (removedNames.length > 0) {
+        detailParts.push(`Unassigned ${removedNames.join(', ')} from ${dept.name}`);
+      }
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        'Plant Admin',
+        'Organization',
+        'UPDATED_DEPARTMENT_SECTIONS',
+        dept.code,
+        detailParts.join('; '),
+        activeCode
+      );
+    }
   } else if (url === '/api/sections' && method === 'POST') {
     const id = nextId(state.sections);
     state.sections.push({
@@ -1074,18 +1531,9 @@ export async function mutatePlantWorkspaceInFirestore(
     const id = Number(parts[parts.length - 2]) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
       const nextHr = Math.max(0, Number(payload.operatingHours) || 0);
-      mch.operatingHours = Math.round(nextHr * 10000) / 10000;
-      if (mch.status === 'Running') {
-        mch.lastStartedAt = nowIso;
-      }
-      state.preventiveSchedules.forEach((pm) => {
-        if (pm.machineId === mch.id) {
-          const st = computeRunningHourPmStatus(pm, mch.operatingHours);
-          pm.complianceStatus = st.complianceStatus;
-        }
-      });
+      const { deltaHr } = applyMachineRunningHourDelta(state, id, nextHr, nowMs);
       appendWorkspaceLog(
         state,
         actorEmail,
@@ -1093,7 +1541,11 @@ export async function mutatePlantWorkspaceInFirestore(
         'Assets',
         'UPDATED_RUNNING_HOURS',
         mch.code,
-        `Updated Total Running Hr for ${mch.name} to ${nextHr} hr`,
+        `Updated Total Running Hr for ${mch.name} to ${nextHr} hr${
+          deltaHr !== 0
+            ? ` (${deltaHr > 0 ? '+' : ''}${deltaHr.toFixed(1)} hr cascaded to counters, components & spare parts)`
+            : ''
+        }`,
         activeCode
       );
     }
@@ -1109,7 +1561,7 @@ export async function mutatePlantWorkspaceInFirestore(
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       if (mch.status === 'Running') {
-        commitMachineElapsedHours(mch, nowMs);
+        commitMachineAndLinkedSessionHours(state, id, nowMs);
       }
       const nextStatus = String(payload.status || 'Stopped');
       mch.status = nextStatus;
@@ -1131,12 +1583,130 @@ export async function mutatePlantWorkspaceInFirestore(
         activeCode
       );
     }
+  } else if (url.startsWith('/api/machines/') && url.endsWith('/duplicate') && method === 'POST') {
+    const parts = url.split('/');
+    const sourceId = Number(parts[parts.length - 2]) || 0;
+    const source = state.machines.find((m) => m.id === sourceId);
+    if (!source) {
+      throw new Error('Source machine or engine not found.');
+    }
+    const targetSectionId = Number(payload?.targetSectionId) || source.sectionId;
+    if (!state.sections.some((s) => s.id === targetSectionId)) {
+      throw new Error('Selected target section does not exist.');
+    }
+    const copyCount = Math.max(1, Math.min(20, Math.floor(Number(payload?.copyCount) || 1)));
+    const sourceComponents = state.components.filter((c) => c.machineId === source.id);
+    const sourceCompIds = new Set(sourceComponents.map((c) => c.id));
+    const sourceSpares = state.spareParts.filter(
+      (sp) => sp.machineId === source.id || (sp.componentId !== null && sourceCompIds.has(sp.componentId))
+    );
+
+    if (state.machines.length + copyCount > 500) {
+      throw new Error(`Cannot create ${copyCount} copies: workspace machine limit is 500.`);
+    }
+    if (state.components.length + sourceComponents.length * copyCount > 800) {
+      throw new Error(`Cannot duplicate: copying ${sourceComponents.length * copyCount} components exceeds the 800 limit.`);
+    }
+    if (state.spareParts.length + sourceSpares.length * copyCount > 800) {
+      throw new Error(`Cannot duplicate: copying ${sourceSpares.length * copyCount} spare parts exceeds the 800 limit.`);
+    }
+
+    const baseCode = String(payload?.baseCode || source.code).trim() || source.code;
+    const baseName = String(payload?.baseName || `${source.name} (Copy)`).trim() || `${source.name} (Copy)`;
+    const entries = generateDuplicateAssetEntries(
+      baseCode,
+      baseName,
+      copyCount,
+      state.machines.map((m) => m.code)
+    );
+    const today = new Date().toISOString().slice(0, 10);
+
+    for (const entry of entries) {
+      const newMachineId = nextId(state.machines);
+      state.machines.push({
+        id: newMachineId,
+        code: entry.code,
+        name: entry.name,
+        assetType: sanitizeAssetType(source.assetType),
+        sectionId: targetSectionId,
+        manufacturer: source.manufacturer || '',
+        modelNumber: source.modelNumber || '',
+        serialNumber: '',
+        criticality: source.criticality || 'Critical',
+        status: 'Stopped',
+        operatingHours: 0,
+        lastStartedAt: null,
+        healthScore: 100,
+        installedDate: today,
+      });
+
+      const compIdMap = new Map<number, number>();
+      for (const cmp of sourceComponents) {
+        const newCmpId = nextId(state.components);
+        compIdMap.set(cmp.id, newCmpId);
+        state.components.push({
+          id: newCmpId,
+          code: cmp.code,
+          name: cmp.name,
+          machineId: newMachineId,
+          category: cmp.category,
+          specification: cmp.specification,
+          quantity: Math.max(0, Number(cmp.quantity ?? 0)),
+          condition: 'Optimal',
+          installedDate: today,
+          nameplatePartNumber: cmp.nameplatePartNumber || '',
+          lifetimeHours: Math.max(0, Number(cmp.lifetimeHours ?? 0)),
+          runningHours: 0,
+        });
+      }
+
+      for (const sp of sourceSpares) {
+        const newSpId = nextId(state.spareParts);
+        const mappedCompId =
+          sp.componentId !== null && sp.componentId !== undefined
+            ? compIdMap.get(sp.componentId) ?? null
+            : null;
+        state.spareParts.push({
+          id: newSpId,
+          partNumber: sp.partNumber,
+          name: sp.name,
+          manufacturer: sp.manufacturer || '',
+          componentId: mappedCompId,
+          machineId: newMachineId,
+          category: sp.category,
+          specification: sp.specification || '',
+          installedQty: Math.max(1, Number(sp.installedQty ?? 1)),
+          unit: sp.unit || 'PCS',
+          unitCost: Math.max(0, Number(sp.unitCost ?? 0)),
+          minStockLevel: Math.max(0, Number(sp.minStockLevel ?? 0)),
+          leadTimeDays: Math.max(0, Number(sp.leadTimeDays ?? 7)),
+          lifecycleStatus: sp.lifecycleStatus || 'Active',
+          replacementPartNumber: sp.replacementPartNumber || '',
+          lifetimeHours: Math.max(0, Number(sp.lifetimeHours ?? 0)),
+          runningHours: 0,
+        });
+      }
+    }
+
+    appendWorkspaceLog(
+      state,
+      actorEmail,
+      state.currentUser?.role || 'Plant Engineer',
+      'Assets',
+      'DUPLICATED_MACHINE',
+      entries.map((e) => e.code).join(', ').slice(0, 64),
+      `Duplicated ${source.code} (${source.name}) ×${copyCount} with ${sourceComponents.length * copyCount} components & ${sourceSpares.length * copyCount} spare parts (hours reset to 0)`,
+      activeCode
+    );
   } else if (url.startsWith('/api/machines/') && method === 'PATCH') {
     const id = Number(url.split('/').pop()) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
+      if (mch.status === 'Running') {
+        commitMachineAndLinkedSessionHours(state, id, nowMs);
+      }
       if (payload.code !== undefined) mch.code = String(payload.code);
       if (payload.name !== undefined) mch.name = String(payload.name);
       if (payload.assetType !== undefined) mch.assetType = sanitizeAssetType(payload.assetType);
@@ -1145,20 +1715,14 @@ export async function mutatePlantWorkspaceInFirestore(
       if (payload.modelNumber !== undefined) mch.modelNumber = String(payload.modelNumber);
       if (payload.serialNumber !== undefined) mch.serialNumber = String(payload.serialNumber);
       if (payload.criticality !== undefined) mch.criticality = String(payload.criticality);
-      if (payload.status !== undefined && String(payload.status) !== mch.status) {
-        if (mch.status === 'Running') {
-          commitMachineElapsedHours(mch, nowMs);
-        }
-        mch.status = String(payload.status);
-        mch.lastStartedAt = mch.status === 'Running' ? nowIso : null;
-      }
       if (payload.installedDate !== undefined) mch.installedDate = String(payload.installedDate);
       if (payload.healthScore !== undefined) mch.healthScore = Number(payload.healthScore) || mch.healthScore;
       if (payload.operatingHours !== undefined) {
-        mch.operatingHours = Math.max(0, Number(payload.operatingHours) || 0);
-        if (mch.status === 'Running') {
-          mch.lastStartedAt = nowIso;
-        }
+        applyMachineRunningHourDelta(state, id, Number(payload.operatingHours) || 0, nowMs);
+      }
+      if (payload.status !== undefined && String(payload.status) !== mch.status) {
+        mch.status = String(payload.status);
+        mch.lastStartedAt = mch.status === 'Running' ? nowIso : null;
       }
       const effectiveHr = getEffectiveMachineRunningHours(mch, nowMs);
       state.preventiveSchedules.forEach((pm) => {
@@ -1209,16 +1773,31 @@ export async function mutatePlantWorkspaceInFirestore(
     }
   } else if (url === '/api/components' && method === 'POST') {
     const id = nextId(state.components);
+    const parsedQty = Number.isFinite(Number(payload.quantity)) ? Math.max(0, Number(payload.quantity)) : 0;
+    const parsedLifetime = Number.isFinite(Number(payload.lifetimeHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+      : 0;
+    const parsedRunning = Number.isFinite(Number(payload.runningHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+      : 0;
+    const machineIdNum = Number(payload.machineId) || 0;
+    const maxOrder = state.components
+      .filter((c) => c.machineId === machineIdNum)
+      .reduce((mx, c) => Math.max(mx, Number(c.sortOrder) || 0), 0);
     state.components.push({
       id,
       code: payload.code,
       name: payload.name,
-      machineId: Number(payload.machineId) || 0,
+      machineId: machineIdNum,
       category: payload.category,
       specification: payload.specification,
+      quantity: parsedQty,
       condition: payload.condition || 'Optimal',
       installedDate: payload.installedDate || new Date().toISOString().slice(0, 10),
       nameplatePartNumber: payload.nameplatePartNumber ? String(payload.nameplatePartNumber) : '',
+      lifetimeHours: parsedLifetime,
+      runningHours: parsedRunning,
+      sortOrder: maxOrder + 1,
     });
     appendWorkspaceLog(
       state,
@@ -1227,21 +1806,114 @@ export async function mutatePlantWorkspaceInFirestore(
       'Assets',
       'ADDED_COMPONENT',
       payload.code,
-      `Attached component ${payload.name}`,
+      `Attached component ${payload.name} (Qty: ${parsedQty}${parsedLifetime > 0 ? `, Lifetime: ${parsedLifetime}h` : ''})`,
       activeCode
     );
+  } else if (url.startsWith('/api/components/') && url.endsWith('/reset-lifetime') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const comp = state.components.find((c) => c.id === id);
+    if (comp) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const parentMachine = state.machines.find((m) => m.id === comp.machineId);
+      if (parentMachine && parentMachine.status === 'Running') {
+        commitMachineAndLinkedSessionHours(state, comp.machineId, nowMs);
+      }
+      const prevRunning = Math.max(0, Number(comp.runningHours) || 0);
+      const prevLifetime = Math.max(0, Number(comp.lifetimeHours) || 0);
+      const nextInstalledDate = String(payload?.installedDate || nowIso.slice(0, 10)).slice(0, 10);
+      const nextLifetime =
+        payload?.lifetimeHours !== undefined && payload?.lifetimeHours !== ''
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours) || 0))
+          : prevLifetime;
+      const note = String(payload?.notes || '').trim().slice(0, 1000);
+      const partRef = String(payload?.partReference || '').trim().slice(0, 200);
+
+      comp.runningHours = 0;
+      comp.installedDate = nextInstalledDate;
+      comp.lifetimeHours = nextLifetime;
+      comp.lastResetAt = nowIso;
+      if (comp.condition === 'Critical' || comp.condition === 'Needs Attention') {
+        comp.condition = 'Optimal';
+      }
+
+      const historyId = nextId(state.machineHistory);
+      state.machineHistory.unshift({
+        id: historyId,
+        machineId: comp.machineId,
+        eventType: 'Component Replacement',
+        summary: `Replaced / reset component ${comp.code} — ${comp.name}`,
+        partsReplaced: partRef || `${comp.code} ${comp.name}`,
+        technician: String(payload?.technician || actorEmail).slice(0, 160),
+        costIncurred: 0,
+        eventDate: nextInstalledDate,
+        completedAt: nowIso,
+        runningHrAtCompletion: parentMachine
+          ? Math.round(getEffectiveMachineRunningHours(parentMachine, nowMs) * 10) / 10
+          : 0,
+        workDescription: `Reset component running hours from ${prevRunning.toFixed(1)}h${prevLifetime > 0 ? ` / ${prevLifetime.toFixed(1)}h lifetime` : ''} to 0h. Installed date updated to ${nextInstalledDate}.`,
+        notes: note || 'Component lifetime hour counter reset after replacement / overhaul.',
+      });
+
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        state.currentUser?.role || 'Maintenance Engineer',
+        'Assets',
+        'RESET_COMPONENT_LIFETIME',
+        comp.code,
+        `Reset ${comp.name} running hours (${prevRunning.toFixed(1)}h → 0h), installed ${nextInstalledDate}`,
+        activeCode
+      );
+    }
+  } else if (url.startsWith('/api/components/') && url.endsWith('/move') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const comp = state.components.find((c) => c.id === id);
+    const direction = payload?.direction === 'up' ? 'up' : 'down';
+    if (comp) {
+      state.components = moveOrderedSubset(
+        state.components,
+        (c) => c.machineId === comp.machineId,
+        id,
+        direction
+      );
+    }
   } else if (url.startsWith('/api/components/') && method === 'PATCH') {
     const id = Number(url.split('/').pop()) || 0;
     const comp = state.components.find((c) => c.id === id);
     if (comp) {
+      const nowMs = Date.now();
+      if (payload.runningHours !== undefined) {
+        const parentMachine = state.machines.find((m) => m.id === comp.machineId);
+        if (parentMachine && parentMachine.status === 'Running') {
+          commitMachineAndLinkedSessionHours(state, comp.machineId, nowMs);
+        }
+      }
       if (payload.code !== undefined) comp.code = String(payload.code);
       if (payload.name !== undefined) comp.name = String(payload.name);
       if (payload.machineId !== undefined) comp.machineId = Number(payload.machineId) || comp.machineId;
       if (payload.category !== undefined) comp.category = String(payload.category);
       if (payload.specification !== undefined) comp.specification = String(payload.specification);
+      if (payload.quantity !== undefined) {
+        comp.quantity = Number.isFinite(Number(payload.quantity))
+          ? Math.max(0, Number(payload.quantity))
+          : 0;
+      }
       if (payload.condition !== undefined) comp.condition = String(payload.condition);
       if (payload.installedDate !== undefined) comp.installedDate = String(payload.installedDate);
       if (payload.nameplatePartNumber !== undefined) comp.nameplatePartNumber = String(payload.nameplatePartNumber);
+      if (payload.lifetimeHours !== undefined) {
+        comp.lifetimeHours = Number.isFinite(Number(payload.lifetimeHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+          : 0;
+      }
+      if (payload.runningHours !== undefined) {
+        comp.runningHours = Number.isFinite(Number(payload.runningHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+          : 0;
+      }
       appendWorkspaceLog(
         state,
         actorEmail,
@@ -1249,7 +1921,11 @@ export async function mutatePlantWorkspaceInFirestore(
         'Assets',
         'UPDATED_COMPONENT',
         comp.code,
-        `Updated component ${comp.name}`,
+        `Updated component ${comp.name}${
+          payload.runningHours !== undefined
+            ? ` (Running: ${comp.runningHours}h${comp.lifetimeHours ? ` / ${comp.lifetimeHours}h` : ''})`
+            : ''
+        }`,
         activeCode
       );
     }
@@ -1277,29 +1953,43 @@ export async function mutatePlantWorkspaceInFirestore(
     }
   } else if (url === '/api/spare-parts' && method === 'POST') {
     const id = nextId(state.spareParts);
+    const compIdNum = payload.componentId ? Number(payload.componentId) || null : null;
+    const machIdNum = payload.machineId ? Number(payload.machineId) || null : null;
+    const maxSpOrder = state.spareParts
+      .filter((p) => (compIdNum ? p.componentId === compIdNum : p.machineId === machIdNum))
+      .reduce((mx, p) => Math.max(mx, Number(p.sortOrder) || 0), 0);
+    const parsedLifetime = Number.isFinite(Number(payload.lifetimeHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+      : 0;
+    const parsedRunning = Number.isFinite(Number(payload.runningHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+      : 0;
     state.spareParts.push({
       id,
       partNumber: payload.partNumber,
       name: payload.name,
-      componentId: payload.componentId ? Number(payload.componentId) || null : null,
-      machineId: payload.machineId ? Number(payload.machineId) || null : null,
+      componentId: compIdNum,
+      machineId: machIdNum,
       category: payload.category,
       specification: payload.specification ? String(payload.specification) : '',
-      installedQty: payload.installedQty !== undefined ? Math.max(1, Number(payload.installedQty) || 1) : 1,
+      installedQty: payload.installedQty !== undefined ? Math.max(0, Number(payload.installedQty) || 0) : 1,
       unit: payload.unit || 'PCS',
       unitCost: Number(payload.unitCost) || 0,
       minStockLevel: Number(payload.minStockLevel) || 5,
       leadTimeDays: Number(payload.leadTimeDays) || 7,
       lifecycleStatus: payload.lifecycleStatus || 'Active',
       replacementPartNumber: payload.replacementPartNumber ? String(payload.replacementPartNumber) : '',
+      lifetimeHours: parsedLifetime,
+      runningHours: parsedRunning,
+      sortOrder: maxSpOrder + 1,
     });
     const stockId = nextId(state.spareStock);
-    const initialStock = Number(payload.initialStock) || 0;
+    const initialStock = Math.max(0, Number(payload.initialStock) || 0);
     const minLevel = Number(payload.minStockLevel) || 5;
     state.spareStock.push({
       id: stockId,
       sparePartId: id,
-      binLocation: payload.binLocation || 'BIN-01',
+      binLocation: String(payload.binLocation || 'BIN-01').trim() || 'BIN-01',
       quantityOnHand: initialStock,
       reservedQty: 0,
       reorderPoint: minLevel,
@@ -1327,10 +2017,88 @@ export async function mutatePlantWorkspaceInFirestore(
       `Cataloged spare part ${payload.name}`,
       activeCode
     );
+  } else if (url.startsWith('/api/spare-parts/') && url.endsWith('/reset-lifetime') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const sp = state.spareParts.find((p) => p.id === id);
+    if (sp) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const parentMachineId = getSparePartParentMachineId(sp, state.components);
+      const parentMachine = parentMachineId
+        ? state.machines.find((m) => m.id === parentMachineId)
+        : undefined;
+      if (parentMachine && parentMachine.status === 'Running') {
+        commitMachineAndLinkedSessionHours(state, parentMachine.id, nowMs);
+      }
+      const prevRunning = Math.max(0, Number(sp.runningHours) || 0);
+      const prevLifetime = Math.max(0, Number(sp.lifetimeHours) || 0);
+      const nextReplacedDate = String(payload?.installedDate || nowIso.slice(0, 10)).slice(0, 10);
+      const nextLifetime =
+        payload?.lifetimeHours !== undefined && payload?.lifetimeHours !== ''
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours) || 0))
+          : prevLifetime;
+      const note = String(payload?.notes || '').trim().slice(0, 1000);
+      const partRef = String(payload?.partReference || '').trim().slice(0, 200);
+
+      sp.runningHours = 0;
+      sp.lastReplacedAt = nextReplacedDate;
+      sp.lifetimeHours = nextLifetime;
+      sp.lastResetAt = nowIso;
+
+      if (parentMachineId) {
+        state.machineHistory.unshift({
+          id: nextId(state.machineHistory),
+          machineId: parentMachineId,
+          eventType: 'Component Replacement',
+          summary: `Replaced / reset spare part ${sp.partNumber} — ${sp.name}`,
+          partsReplaced: partRef || `${sp.partNumber} ${sp.name}`,
+          technician: String(payload?.technician || actorEmail).slice(0, 160),
+          costIncurred: Number(sp.unitCost) || 0,
+          eventDate: nextReplacedDate,
+          completedAt: nowIso,
+          runningHrAtCompletion: parentMachine
+            ? Math.round(getEffectiveMachineRunningHours(parentMachine, nowMs) * 10) / 10
+            : 0,
+          workDescription: `Reset spare part running hours from ${prevRunning.toFixed(1)}h${prevLifetime > 0 ? ` / ${prevLifetime.toFixed(1)}h lifetime` : ''} to 0h. Replaced date updated to ${nextReplacedDate}.`,
+          notes: note || 'Spare part running hour counter reset after replacement.',
+        });
+      }
+
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        state.currentUser?.role || 'Maintenance Engineer',
+        'Assets',
+        'RESET_SPARE_PART_LIFETIME',
+        sp.partNumber,
+        `Reset ${sp.name} running hours (${prevRunning.toFixed(1)}h → 0h), replaced ${nextReplacedDate}`,
+        activeCode
+      );
+    }
+  } else if (url.startsWith('/api/spare-parts/') && url.endsWith('/move') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const direction = payload?.direction === 'up' ? 'up' : 'down';
+    state.spareParts = moveSparePartOrdered(state.spareParts, state.components, id, direction, {
+      scope: payload?.scope,
+      componentId: payload?.componentId ?? null,
+      machineId: payload?.machineId ?? null,
+    });
   } else if (url.startsWith('/api/spare-parts/') && method === 'PATCH') {
     const id = Number(url.split('/').pop()) || 0;
     const sp = state.spareParts.find((p) => p.id === id);
     if (sp) {
+      const nowMs = Date.now();
+      if (payload.runningHours !== undefined) {
+        const parentMachineId = getSparePartParentMachineId(sp, state.components);
+        const parentMachine = parentMachineId
+          ? state.machines.find((m) => m.id === parentMachineId)
+          : undefined;
+        if (parentMachine && parentMachine.status === 'Running') {
+          commitMachineAndLinkedSessionHours(state, parentMachine.id, nowMs);
+        }
+      }
       if (payload.partNumber !== undefined) sp.partNumber = String(payload.partNumber);
       if (payload.name !== undefined) sp.name = String(payload.name);
       if (payload.componentId !== undefined) {
@@ -1357,6 +2125,19 @@ export async function mutatePlantWorkspaceInFirestore(
       }
       if (payload.replacementPartNumber !== undefined) {
         sp.replacementPartNumber = String(payload.replacementPartNumber);
+      }
+      if (payload.lastReplacedAt !== undefined) {
+        sp.lastReplacedAt = String(payload.lastReplacedAt);
+      }
+      if (payload.lifetimeHours !== undefined) {
+        sp.lifetimeHours = Number.isFinite(Number(payload.lifetimeHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+          : 0;
+      }
+      if (payload.runningHours !== undefined) {
+        sp.runningHours = Number.isFinite(Number(payload.runningHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+          : 0;
       }
 
       const st = state.spareStock.find((s) => s.sparePartId === id);
@@ -1438,6 +2219,7 @@ export async function mutatePlantWorkspaceInFirestore(
       severity: payload.severity || 'Critical',
       failureMode: payload.failureMode,
       rootCause: payload.rootCause || 'Pending Investigation',
+      workDescription: payload.workDescription ? String(payload.workDescription).trim() : '',
       actionTaken: 'Logged for maintenance intervention.',
       reportedBy: actorEmail,
       assignedTechnician: payload.assignedTechnician || actorEmail,
@@ -1449,7 +2231,7 @@ export async function mutatePlantWorkspaceInFirestore(
     const mch = state.machines.find((m) => m.id === targetMachineId);
     if (mch) {
       if (mch.status === 'Running') {
-        commitMachineElapsedHours(mch);
+        commitMachineAndLinkedSessionHours(state, mch.id);
       }
       mch.status = 'Breakdown';
       mch.lastStartedAt = null;
@@ -1471,6 +2253,9 @@ export async function mutatePlantWorkspaceInFirestore(
     if (bd) {
       bd.status = payload.status;
       bd.actionTaken = payload.actionTaken || bd.actionTaken;
+      if (payload.workDescription !== undefined) {
+        bd.workDescription = String(payload.workDescription).trim();
+      }
       if (payload.status === 'Resolved') {
         const nowIso = new Date().toISOString();
         bd.resolvedAt = nowIso;
@@ -1491,6 +2276,7 @@ export async function mutatePlantWorkspaceInFirestore(
           technician: bd.assignedTechnician || actorEmail,
           costIncurred: 0,
           eventDate: new Date().toISOString().slice(0, 10),
+          workDescription: bd.workDescription || '',
         });
       }
       appendWorkspaceLog(
@@ -1516,6 +2302,7 @@ export async function mutatePlantWorkspaceInFirestore(
       pressureBar: payload.pressureBar || '6.2 BAR',
       temperatureCelsius: payload.temperatureCelsius || '44°C',
       vibrationMmS: payload.vibrationMmS || '1.4 mm/s',
+      workDescription: payload.workDescription ? String(payload.workDescription).trim() : '',
       remarks: payload.remarks || 'Nominal parameters',
       status: payload.status || 'Completed',
       checkedAt: new Date().toISOString(),
@@ -1569,6 +2356,7 @@ export async function mutatePlantWorkspaceInFirestore(
       frequency: payload.frequency || `Every ${intervalHours} hr`,
       intervalHours,
       nextDueRunningHr,
+      workDescription: payload.workDescription ? String(payload.workDescription).trim() : '',
       notes: payload.notes ? String(payload.notes) : '',
       assignedEngineer: payload.assignedEngineer || actorEmail,
       nextDueDate: payload.nextDueDate || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
@@ -1601,7 +2389,7 @@ export async function mutatePlantWorkspaceInFirestore(
       const nowIso = new Date(nowMs).toISOString();
       const mch = state.machines.find((m) => m.id === pm.machineId);
       if (mch && mch.status === 'Running') {
-        commitMachineElapsedHours(mch, nowMs);
+        commitMachineAndLinkedSessionHours(state, mch.id, nowMs);
       }
       const currentTotalHr = mch ? Number(mch.operatingHours) || 0 : 0;
       const completionHr =
@@ -1668,6 +2456,9 @@ export async function mutatePlantWorkspaceInFirestore(
         eventDate,
         completedAt: nowIso,
         runningHrAtCompletion: Math.round(completionHr * 10) / 10,
+        workDescription: payload.workDescription
+          ? String(payload.workDescription).trim()
+          : pm.workDescription || '',
         notes: payload.notes ? String(payload.notes) : '',
         scheduleId: pm.id,
       });
@@ -1693,6 +2484,126 @@ export async function mutatePlantWorkspaceInFirestore(
         'COMPLETED_PM_SCHEDULE',
         pm.scheduleCode,
         `Completed ${pm.title} at ${completionHr.toFixed(1)} hr; counter reset to ${intervalHr} hr`,
+        activeCode
+      );
+    }
+  } else if (url === '/api/machine-history' && method === 'POST') {
+    const machineId = Number(payload.machineId) || 0;
+    const summary = String(payload.summary || '').trim().slice(0, 200);
+    if (!machineId || !summary) {
+      throw new Error('Machine/Engine and log summary title are required.');
+    }
+    const nowIso = new Date().toISOString();
+    const eventDate = String(payload.eventDate || nowIso.slice(0, 10)).trim().slice(0, 32);
+    const parsedHr = Number(payload.runningHrAtCompletion);
+    const parsedCost = Number(payload.costIncurred);
+    const entryId = nextId(state.machineHistory);
+    state.machineHistory.unshift({
+      id: entryId,
+      machineId,
+      eventType: String(payload.eventType || 'Preventive').trim().slice(0, 80) || 'Preventive',
+      summary,
+      partsReplaced: String(payload.partsReplaced || '').trim().slice(0, 400),
+      technician: String(payload.technician || actorEmail).trim().slice(0, 120) || actorEmail,
+      costIncurred: Number.isFinite(parsedCost) && parsedCost >= 0 ? Math.round(parsedCost * 100) / 100 : 0,
+      eventDate,
+      completedAt:
+        payload.completedAt && String(payload.completedAt).trim()
+          ? String(payload.completedAt).trim()
+          : `${eventDate}T${nowIso.slice(11, 19)}Z`,
+      runningHrAtCompletion:
+        payload.runningHrAtCompletion !== '' &&
+        payload.runningHrAtCompletion !== undefined &&
+        payload.runningHrAtCompletion !== null &&
+        Number.isFinite(parsedHr) &&
+        parsedHr >= 0
+          ? Math.round(parsedHr * 10) / 10
+          : undefined,
+      workDescription: String(payload.workDescription || '').trim().slice(0, 1000),
+      notes: String(payload.notes || '').trim().slice(0, 1000),
+    });
+    const mch = state.machines.find((m) => m.id === machineId);
+    appendWorkspaceLog(
+      state,
+      actorEmail,
+      'Maintenance Engineer',
+      'Maintenance',
+      'CREATED_LOG_BOOK_ENTRY',
+      mch?.code || `MCH-${machineId}`,
+      `Logged ${String(payload.eventType || 'Preventive')}: ${summary}`,
+      activeCode
+    );
+  } else if (url.startsWith('/api/machine-history/') && method === 'PATCH') {
+    const id = Number(url.split('/').pop()) || 0;
+    const entry = state.machineHistory.find((h) => h.id === id);
+    if (entry) {
+      const nowIso = new Date().toISOString();
+      if (payload.eventType !== undefined) {
+        entry.eventType = String(payload.eventType || 'General').trim().slice(0, 80) || 'General';
+      }
+      if (payload.summary !== undefined) {
+        const cleanSummary = String(payload.summary || '').trim().slice(0, 200);
+        if (cleanSummary) entry.summary = cleanSummary;
+      }
+      if (payload.partsReplaced !== undefined) {
+        entry.partsReplaced = String(payload.partsReplaced || '').trim().slice(0, 400);
+      }
+      if (payload.technician !== undefined) {
+        entry.technician = String(payload.technician || '').trim().slice(0, 120);
+      }
+      if (payload.costIncurred !== undefined) {
+        const parsedCost = Number(payload.costIncurred);
+        entry.costIncurred = Number.isFinite(parsedCost) && parsedCost >= 0 ? Math.round(parsedCost * 100) / 100 : 0;
+      }
+      if (payload.eventDate !== undefined) {
+        const cleanDate = String(payload.eventDate || '').trim().slice(0, 32);
+        if (cleanDate) {
+          entry.eventDate = cleanDate;
+          entry.completedAt = `${cleanDate}T${nowIso.slice(11, 19)}Z`;
+        }
+      }
+      if (payload.runningHrAtCompletion !== undefined) {
+        const parsedHr = Number(payload.runningHrAtCompletion);
+        entry.runningHrAtCompletion =
+          payload.runningHrAtCompletion !== '' &&
+          payload.runningHrAtCompletion !== null &&
+          Number.isFinite(parsedHr) &&
+          parsedHr >= 0
+            ? Math.round(parsedHr * 10) / 10
+            : undefined;
+      }
+      if (payload.workDescription !== undefined) {
+        entry.workDescription = String(payload.workDescription || '').trim().slice(0, 1000);
+      }
+      if (payload.notes !== undefined) {
+        entry.notes = String(payload.notes || '').trim().slice(0, 1000);
+      }
+      const mch = state.machines.find((m) => m.id === entry.machineId);
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        'Maintenance Engineer',
+        'Maintenance',
+        'UPDATED_LOG_BOOK_ENTRY',
+        mch?.code || `MCH-${entry.machineId}`,
+        `Updated log book entry: ${entry.summary}`,
+        activeCode
+      );
+    }
+  } else if (url.startsWith('/api/machine-history/') && method === 'DELETE') {
+    const id = Number(url.split('/').pop()) || 0;
+    const entry = state.machineHistory.find((h) => h.id === id);
+    if (entry) {
+      state.machineHistory = state.machineHistory.filter((h) => h.id !== id);
+      const mch = state.machines.find((m) => m.id === entry.machineId);
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        'Maintenance Engineer',
+        'Maintenance',
+        'DELETED_LOG_BOOK_ENTRY',
+        mch?.code || `MCH-${entry.machineId}`,
+        `Removed log book entry: ${entry.summary}`,
         activeCode
       );
     }
@@ -1730,6 +2641,9 @@ export async function mutatePlantWorkspaceInFirestore(
         pm.estimatedHours = Math.max(0.5, Number(payload.estimatedHours) || 1);
       }
       if (payload.notes !== undefined) pm.notes = String(payload.notes);
+      if (payload.workDescription !== undefined) {
+        pm.workDescription = String(payload.workDescription).trim();
+      }
 
       const st = computeRunningHourPmStatus(pm, effectiveHr);
       pm.complianceStatus = st.complianceStatus;
@@ -1782,7 +2696,7 @@ export async function mutatePlantWorkspaceInFirestore(
     appendWorkspaceLog(
       state,
       actorEmail,
-      'Production Supervisor',
+      'Section Incharge',
       'Complaints',
       'RAISED_COMPLAINT',
       payload.complaintCode,
@@ -1966,37 +2880,88 @@ export async function mutatePlantWorkspaceInFirestore(
     const userId = Number(parts[parts.length - 2]) || 0;
     const u = state.users.find((usr) => usr.id === userId);
     if (u) {
-      u.role = sanitizeRole(payload.role);
-      u.departmentId = payload.departmentId ? Number(payload.departmentId) || null : null;
-      u.shift = normalizeShiftLabel(payload.shift);
-      u.rlsPolicyLevel =
-        payload.rlsPolicyLevel ||
-        (u.role.toLowerCase().includes('admin') ? 'FULL_RLS_SUPERUSER' : 'COMPANY_RLS_SCOPED');
+      const nextRole = sanitizeRole(payload.role);
+      const nextDeptId = payload.departmentId ? Number(payload.departmentId) || null : null;
+      const nextShift = normalizeShiftLabel(payload.shift);
+      const nextRls =
+        payload.rlsPolicyLevel &&
+        ['FULL_RLS_SUPERUSER', 'COMPANY_RLS_SCOPED', 'SUSPENDED_ACCOUNT'].includes(payload.rlsPolicyLevel)
+          ? payload.rlsPolicyLevel
+          : isAdminRoleName(nextRole)
+          ? 'FULL_RLS_SUPERUSER'
+          : 'COMPANY_RLS_SCOPED';
+      const nextAssignedSections = Array.isArray(payload.assignedSectionIds)
+        ? payload.assignedSectionIds
+            .map((x: any) => Number(x))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+            .slice(0, 50)
+        : u.assignedSectionIds;
+
+      if (u.uid) {
+        const isSelf = u.uid === fbUser.uid;
+        const memberUpdate: Record<string, any> = isSelf
+          ? {
+              role: nextRole,
+              departmentId: nextDeptId,
+              shift: nextShift,
+              updatedAt: serverTimestamp(),
+            }
+          : {
+              role: nextRole,
+              departmentId: nextDeptId,
+              shift: nextShift,
+              rlsPolicyLevel: nextRls,
+              updatedAt: serverTimestamp(),
+            };
+        if (Array.isArray(payload.assignedSectionIds)) {
+          memberUpdate.assignedSectionIds = nextAssignedSections;
+        }
+        try {
+          await updateDoc(doc(db, 'companies', activeCode, 'members', u.uid), memberUpdate);
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.UPDATE,
+            `companies/${activeCode}/members/${u.uid}`
+          );
+        }
+      }
+
+      u.role = nextRole;
+      u.departmentId = nextDeptId;
+      u.shift = nextShift;
+      u.rlsPolicyLevel = nextRls;
+      if (Array.isArray(payload.assignedSectionIds)) {
+        u.assignedSectionIds = nextAssignedSections;
+      }
       u.lastSyncedAt = new Date().toISOString();
+      state.customRoles = addRoleToCustomRoles(state.customRoles, nextRole);
       if (state.currentUser && state.currentUser.id === u.id) {
         state.currentUser = { ...u };
-      }
-      if (u.uid) {
-        try {
-          await updateDoc(doc(db, 'companies', activeCode, 'members', u.uid), {
-            role: u.role,
-            departmentId: u.departmentId,
-            shift: u.shift,
-            rlsPolicyLevel: u.rlsPolicyLevel,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          console.warn('Could not update member doc directly:', err);
-        }
       }
       appendWorkspaceLog(
         state,
         actorEmail,
-        'Plant Admin',
+        nextRole,
         'RLS Policy',
         'UPDATED_USER_RLS_ROLE',
         u.email,
         `Assigned role [${u.role}]`,
+        activeCode
+      );
+    }
+  } else if (url === '/api/custom-roles' && method === 'POST') {
+    const cleanRole = String(payload?.role || '').trim().slice(0, 80);
+    if (cleanRole) {
+      state.customRoles = addRoleToCustomRoles(state.customRoles, cleanRole);
+      appendWorkspaceLog(
+        state,
+        actorEmail,
+        state.currentUser?.role || 'Plant Admin',
+        'RLS Policy',
+        'ADDED_CUSTOM_ROLE',
+        cleanRole,
+        `Added custom role "${cleanRole}" to company role list`,
         activeCode
       );
     }
@@ -2807,3 +3772,440 @@ export async function fetchMyForgotCodeRequestsFromFirestore(): Promise<UpdateRe
     return [];
   }
 }
+
+// ============================================================================
+// SECTION-WISE INVITE LINKS (PREVENT DUPLICATE COMPANIES & SCOPE SECTIONS)
+// ============================================================================
+
+function generateInviteToken(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `sec_${hex}`;
+}
+
+export function buildSectionInviteUrl(
+  companyCode: string,
+  sectionId: number,
+  token: string
+): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://maintex.ai.studio';
+  const params = new URLSearchParams({
+    invite: normalizeCompanyCodeForDoc(companyCode),
+    sec: String(sectionId),
+    token,
+  });
+  return `${origin}/?${params.toString()}`;
+}
+
+function mapDocToSectionInvite(data: any, fallbackToken: string): SectionInvite {
+  return {
+    token: String(data.token || fallbackToken),
+    companyCode: String(data.companyCode || ''),
+    companyName: String(data.companyName || ''),
+    sectionId: Number(data.sectionId) || 0,
+    sectionCode: String(data.sectionCode || ''),
+    sectionName: String(data.sectionName || ''),
+    defaultRole: String(data.defaultRole || 'Technician'),
+    createdByUid: String(data.createdByUid || ''),
+    active: Boolean(data.active),
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+export async function lookupSectionInviteInFirestore(
+  companyCodeInput: string,
+  tokenInput: string
+): Promise<SectionInvite | null> {
+  const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
+  const token = (tokenInput || '').trim();
+  if (!companyCode || !isValidCompanyCodeForDoc(companyCode) || !VALID_COMPANY_ID_REGEX.test(token)) {
+    return null;
+  }
+  if (!isFirestoreReadyForAuth()) return null;
+  try {
+    const snap = await getDocWithOfflineRetry(
+      doc(db, 'companies', companyCode, 'sectionInvites', token)
+    );
+    if (!snap.exists()) return null;
+    return mapDocToSectionInvite(snap.data(), token);
+  } catch (err) {
+    console.warn('Could not look up section invite:', err);
+    return null;
+  }
+}
+
+export async function createSectionInviteInFirestore(params: {
+  companyCode: string;
+  companyName: string;
+  sectionId: number;
+  sectionCode: string;
+  sectionName: string;
+  defaultRole?: string;
+}): Promise<SectionInvite> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    throw new Error('Verified Google Sign-In is required to create a section invite link.');
+  }
+  const companyCode = normalizeCompanyCodeForDoc(params.companyCode);
+  if (!companyCode || !isValidCompanyCodeForDoc(companyCode)) {
+    throw new Error('Invalid Company Access Code.');
+  }
+  const candidateRole = sanitizeRole(params.defaultRole || 'Technician');
+  const safeDefaultRole = isAdminRoleName(candidateRole) ? 'Technician' : candidateRole;
+  const token = generateInviteToken();
+  const payload = {
+    token,
+    companyCode,
+    companyName: (params.companyName || companyCode).trim().slice(0, 200),
+    sectionId: Math.max(1, Number(params.sectionId) || 1),
+    sectionCode: (params.sectionCode || '').trim().slice(0, 64),
+    sectionName: (params.sectionName || 'Plant Section').trim().slice(0, 200),
+    defaultRole: safeDefaultRole,
+    createdByUid: fbUser.uid,
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'companies', companyCode, 'sectionInvites', token), payload);
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.CREATE,
+      `companies/${companyCode}/sectionInvites/${token}`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    ...payload,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function fetchSectionInvitesFromFirestore(
+  companyCodeInput: string
+): Promise<SectionInvite[]> {
+  const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
+  if (!companyCode || !isValidCompanyCodeForDoc(companyCode) || !isFirestoreReadyForAuth()) {
+    return [];
+  }
+  try {
+    const snap = await getDocs(collection(db, 'companies', companyCode, 'sectionInvites'));
+    return snap.docs
+      .map((d) => mapDocToSectionInvite(d.data(), d.id))
+      .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+  } catch (err) {
+    console.warn('Could not list section invites (admin access required):', err);
+    return [];
+  }
+}
+
+export async function revokeSectionInviteInFirestore(
+  companyCodeInput: string,
+  tokenInput: string
+): Promise<void> {
+  const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
+  const token = (tokenInput || '').trim();
+  if (!companyCode || !VALID_COMPANY_ID_REGEX.test(token)) {
+    throw new Error('Invalid invite token.');
+  }
+  try {
+    await updateDoc(doc(db, 'companies', companyCode, 'sectionInvites', token), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `companies/${companyCode}/sectionInvites/${token}`
+    );
+  }
+}
+
+// ============================================================================
+// COMPANY-WIDE INVITE LINKS (NO SECTION LOCK, ANY ASSIGNED ROLE)
+// ============================================================================
+
+function generateCompanyInviteToken(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `co_${hex}`;
+}
+
+export function buildCompanyInviteUrl(companyCode: string, token: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://maintex.ai.studio';
+  const params = new URLSearchParams({
+    invite: normalizeCompanyCodeForDoc(companyCode),
+    scope: 'company',
+    token,
+  });
+  return `${origin}/?${params.toString()}`;
+}
+
+function mapDocToCompanyInvite(data: any, fallbackToken: string): CompanyInvite {
+  return {
+    token: String(data.token || fallbackToken),
+    companyCode: String(data.companyCode || ''),
+    companyName: String(data.companyName || ''),
+    defaultRole: String(data.defaultRole || 'Department Head'),
+    createdByUid: String(data.createdByUid || ''),
+    active: Boolean(data.active),
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+export async function lookupCompanyInviteInFirestore(
+  companyCodeInput: string,
+  tokenInput: string
+): Promise<CompanyInvite | null> {
+  const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
+  const token = (tokenInput || '').trim();
+  if (!companyCode || !isValidCompanyCodeForDoc(companyCode) || !VALID_COMPANY_ID_REGEX.test(token)) {
+    return null;
+  }
+  if (!isFirestoreReadyForAuth()) return null;
+  try {
+    const snap = await getDocWithOfflineRetry(
+      doc(db, 'companies', companyCode, 'companyInvites', token)
+    );
+    if (!snap.exists()) return null;
+    return mapDocToCompanyInvite(snap.data(), token);
+  } catch (err) {
+    console.warn('Could not look up company invite:', err);
+    return null;
+  }
+}
+
+export async function createCompanyInviteInFirestore(params: {
+  companyCode: string;
+  companyName: string;
+  defaultRole: string;
+}): Promise<CompanyInvite> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    throw new Error('Verified Google Sign-In is required to create a company invite link.');
+  }
+  const companyCode = normalizeCompanyCodeForDoc(params.companyCode);
+  if (!companyCode || !isValidCompanyCodeForDoc(companyCode)) {
+    throw new Error('Invalid Company Access Code.');
+  }
+  const assignedRole = sanitizeRole(params.defaultRole || 'Department Head');
+  const token = generateCompanyInviteToken();
+  const payload = {
+    token,
+    companyCode,
+    companyName: (params.companyName || companyCode).trim().slice(0, 200),
+    defaultRole: assignedRole,
+    createdByUid: fbUser.uid,
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'companies', companyCode, 'companyInvites', token), payload);
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.CREATE,
+      `companies/${companyCode}/companyInvites/${token}`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    ...payload,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function fetchCompanyInvitesFromFirestore(
+  companyCodeInput: string
+): Promise<CompanyInvite[]> {
+  const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
+  if (!companyCode || !isValidCompanyCodeForDoc(companyCode) || !isFirestoreReadyForAuth()) {
+    return [];
+  }
+  try {
+    const snap = await getDocs(collection(db, 'companies', companyCode, 'companyInvites'));
+    return snap.docs
+      .map((d) => mapDocToCompanyInvite(d.data(), d.id))
+      .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+  } catch (err) {
+    console.warn('Could not list company invites (admin access required):', err);
+    return [];
+  }
+}
+
+export async function revokeCompanyInviteInFirestore(
+  companyCodeInput: string,
+  tokenInput: string
+): Promise<void> {
+  const companyCode = normalizeCompanyCodeForDoc(companyCodeInput);
+  const token = (tokenInput || '').trim();
+  if (!companyCode || !VALID_COMPANY_ID_REGEX.test(token)) {
+    throw new Error('Invalid company invite token.');
+  }
+  try {
+    await updateDoc(doc(db, 'companies', companyCode, 'companyInvites', token), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `companies/${companyCode}/companyInvites/${token}`
+    );
+  }
+}
+
+export function assertCanMutateSection(
+  state: PlantStateData,
+  url: string,
+  method: string,
+  payload: any,
+  actorUid: string,
+  actorEmail: string
+) {
+  if (method === 'GET' || isSuperAdminEmailAddress(actorEmail)) return;
+  const isOwner = Boolean(state.companyOwnerUid && state.companyOwnerUid === actorUid);
+  const actorMember = state.users.find(
+    (u) => u.uid === actorUid || u.email.toLowerCase() === actorEmail.toLowerCase()
+  );
+  if (!isMemberSectionScoped(actorMember, isOwner)) return;
+
+  const isAllowed = (secId: number | null | undefined) =>
+    canEditSectionForUser(secId, actorMember, isOwner);
+
+  if (url === '/api/sections' && method === 'POST') {
+    throw new Error('Section-invited members cannot create new plant sections.');
+  }
+  if (url.startsWith('/api/sections/') && (method === 'PATCH' || method === 'DELETE')) {
+    const id = Number(url.split('/').pop()) || 0;
+    if (!isAllowed(id)) {
+      throw new Error('This section is view-only for your account.');
+    }
+  }
+  if (url === '/api/machines' && method === 'POST') {
+    const targetSecId = Number(payload?.sectionId) || 0;
+    if (!isAllowed(targetSecId)) {
+      throw new Error('You can only add machines inside your assigned section.');
+    }
+  }
+  if (url.startsWith('/api/machines/')) {
+    if (url.endsWith('/duplicate') && method === 'POST') {
+      const parts = url.split('/');
+      const sourceId = Number(parts[parts.length - 2]) || 0;
+      const sourceMch = state.machines.find((m) => m.id === sourceId);
+      const targetSecId = Number(payload?.targetSectionId) || sourceMch?.sectionId || 0;
+      if (!isAllowed(targetSecId)) {
+        throw new Error('You can only duplicate assets into your assigned section.');
+      }
+      return;
+    }
+    const parts = url.split('/');
+    const id =
+      url.endsWith('/running-hours') || url.endsWith('/status')
+        ? Number(parts[parts.length - 2]) || 0
+        : Number(parts[parts.length - 1]) || 0;
+    const mch = state.machines.find((m) => m.id === id);
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('This machine belongs to another section and is view-only for your account.');
+    }
+  }
+  if (url === '/api/components' && method === 'POST') {
+    const mch = state.machines.find((m) => m.id === Number(payload?.machineId));
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('You can only add components inside your assigned section.');
+    }
+  }
+  if (
+    url.startsWith('/api/components/') &&
+    (method === 'PATCH' ||
+      method === 'DELETE' ||
+      ((url.endsWith('/reset-lifetime') || url.endsWith('/move')) && method === 'POST'))
+  ) {
+    const parts = url.split('/');
+    const id =
+      url.endsWith('/reset-lifetime') || url.endsWith('/move')
+        ? Number(parts[parts.length - 2]) || 0
+        : Number(parts[parts.length - 1]) || 0;
+    const cmp = state.components.find((c) => c.id === id);
+    const mch = cmp ? state.machines.find((m) => m.id === cmp.machineId) : undefined;
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('This component belongs to another section and is view-only for your account.');
+    }
+  }
+  if (url === '/api/spare-parts' && method === 'POST' && payload?.machineId) {
+    const mch = state.machines.find((m) => m.id === Number(payload.machineId));
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('You can only add spare parts inside your assigned section.');
+    }
+  }
+  if (
+    url.startsWith('/api/spare-parts/') &&
+    (method === 'PATCH' ||
+      method === 'DELETE' ||
+      ((url.endsWith('/move') || url.endsWith('/reset-lifetime')) && method === 'POST'))
+  ) {
+    const parts = url.split('/');
+    const id =
+      url.endsWith('/move') || url.endsWith('/reset-lifetime')
+        ? Number(parts[parts.length - 2]) || 0
+        : Number(parts[parts.length - 1]) || 0;
+    const sp = state.spareParts.find((p) => p.id === id);
+    const parentMachineId = sp ? getSparePartParentMachineId(sp, state.components) : null;
+    const mch = parentMachineId ? state.machines.find((m) => m.id === parentMachineId) : undefined;
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('This spare part belongs to another section and is view-only for your account.');
+    }
+  }
+  if (url === '/api/machine-history' && method === 'POST' && payload?.machineId) {
+    const mch = state.machines.find((m) => m.id === Number(payload.machineId));
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('You can only add log book entries inside your assigned section.');
+    }
+  }
+  if (url.startsWith('/api/machine-history/') && (method === 'PATCH' || method === 'DELETE')) {
+    const id = Number(url.split('/').pop()) || 0;
+    const entry = state.machineHistory.find((h) => h.id === id);
+    const mch = entry ? state.machines.find((m) => m.id === entry.machineId) : undefined;
+    if (mch && !isAllowed(mch.sectionId)) {
+      throw new Error('This log book entry belongs to another section and is view-only for your account.');
+    }
+  }
+}
+
+export { mergeAvailableRoles };

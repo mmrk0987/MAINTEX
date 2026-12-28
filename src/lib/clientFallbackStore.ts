@@ -20,25 +20,21 @@ import {
   type SubscriptionPlanTier,
   type SuperAdminOverviewData,
   type UpdateRequestItem,
+  applyMachineRunningHourDelta,
+  commitMachineAndLinkedSessionHours,
   computeRunningHourPmStatus,
+  generateDuplicateAssetEntries,
   getEffectiveMachineRunningHours,
+  getSparePartParentMachineId,
   isAdminRoleName,
+  moveOrderedSubset,
+  moveSparePartOrdered,
   normalizeShiftLabel,
   sanitizeAssetType,
   sanitizePlantRole,
 } from '../types.ts';
 
-function commitMachineElapsedHours(mch: Machine, nowMs: number = Date.now()) {
-  if (mch.status === 'Running' && mch.lastStartedAt) {
-    const startedMs = Date.parse(mch.lastStartedAt);
-    if (!Number.isNaN(startedMs) && nowMs > startedMs) {
-      const elapsedHours = (nowMs - startedMs) / 3600000;
-      mch.operatingHours =
-        Math.round(((Number(mch.operatingHours) || 0) + elapsedHours) * 10000) / 10000;
-    }
-    mch.lastStartedAt = new Date(nowMs).toISOString();
-  }
-}
+// Session commit helper imported from ../types.ts (commitMachineAndLinkedSessionHours)
 
 const STORAGE_KEY_PREFIX = 'cmms_plant_state_v2_';
 const GLOBAL_UPDATE_REQUESTS_KEY = 'cmms_global_update_requests_v1';
@@ -121,129 +117,268 @@ export function buildSeedPlantState(
   location: string,
   _category: string
 ): PlantStateData {
-  const codeLower = code.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   const today = now.slice(0, 10);
+  const started2hAgo = new Date(nowMs - 2 * 3600000 - 14 * 60000).toISOString();
+  const started5hAgo = new Date(nowMs - 5 * 3600000 - 41 * 60000).toISOString();
+  const started1hAgo = new Date(nowMs - 1 * 3600000 - 22 * 60000).toISOString();
 
   const depts = [
-    { id: 1, companyCode: code, code: 'DPT-MECH', name: 'Mechanical Maintenance Department', headName: 'Engr. Tariqul Islam', location: `${location} - Sector A` },
-    { id: 2, companyCode: code, code: 'DPT-ELEC', name: 'Electrical & Automation Department', headName: 'Engr. S. K. Roy', location: `${location} - Sector B` },
-    { id: 3, companyCode: code, code: 'DPT-PROD', name: 'Operations & Production Floor', headName: 'Md. Zahid Hossain', location: `${location} - Main Shed` },
-    { id: 4, companyCode: code, code: 'DPT-STR', name: 'Central Store & Spare Inventory', headName: 'A. K. Azad', location: `${location} - Warehouse 1` },
+    { id: 1, companyCode: code, code: 'DPT-MECH', name: 'Boiler & Turbine Mechanical', headName: 'Engr. Tariqul Islam', location: `${location} - Turbine Hall` },
+    { id: 2, companyCode: code, code: 'DPT-ELEC', name: 'Electrical, Draft & Coal Systems', headName: 'Engr. S. K. Roy', location: `${location} - Mill Bay` },
+    { id: 3, companyCode: code, code: 'DPT-OPS', name: 'Control Room Operations', headName: 'Md. Zahid Hossain', location: `${location} - Unit 4 CCR` },
+    { id: 4, companyCode: code, code: 'DPT-STR', name: 'Central Spare Parts Warehouse', headName: 'A. K. Azad', location: `${location} - Store Bay 1` },
   ];
 
   const sections = [
-    { id: 1, code: 'SEC-PROD-01', name: 'Main Production Line', departmentId: 3, supervisor: 'Md. Alamgir Kabir', floorZone: 'Zone Alpha', status: 'Operational' },
-    { id: 2, code: 'SEC-FAB-02', name: 'Assembly & Heavy Fabrication', departmentId: 3, supervisor: 'Kazi Momin', floorZone: 'Zone Beta', status: 'Operational' },
-    { id: 3, code: 'SEC-UTIL-03', name: 'Utilities, Boilers & Chiller Room', departmentId: 1, supervisor: 'Engr. Anisur Rahman', floorZone: 'Utility Yard', status: 'Operational' },
-    { id: 4, code: 'SEC-PACK-04', name: 'Finishing & Packaging Hall', departmentId: 3, supervisor: 'Sultana Razia', floorZone: 'Zone Gamma', status: 'Operational' },
+    { id: 1, code: 'SEC-BFP-01', name: 'Boiler Feed & Steam Cycle', departmentId: 1, supervisor: 'Engr. Anisur Rahman', floorZone: 'Turbine Mezzanine EL+8m', status: 'Operational' },
+    { id: 2, code: 'SEC-DRF-02', name: 'Flue Gas & Draft System', departmentId: 2, supervisor: 'Md. Alamgir Kabir', floorZone: 'ESP & Stack Yard', status: 'Operational' },
+    { id: 3, code: 'SEC-CND-03', name: 'Condenser & Vacuum Pit', departmentId: 1, supervisor: 'Kazi Momin', floorZone: 'Condenser Pit EL-4m', status: 'Operational' },
+    { id: 4, code: 'SEC-CML-04', name: 'Coal Pulverizing & Firing', departmentId: 2, supervisor: 'Sultana Razia', floorZone: 'Mill Bay North', status: 'Operational' },
   ];
 
-  const machines = [
+  const machines: Machine[] = [
     {
       id: 1,
-      code: `MCH-${code.slice(0, 4)}-01`,
-      name: `${name} Main Drive Line 1`,
-      assetType: 'Machine' as const,
+      code: 'BFP-4A',
+      name: 'Boiler Feed Pump',
+      assetType: 'Machine',
       sectionId: 1,
-      manufacturer: 'Atlas Copco / Siemens Industrial',
-      modelNumber: 'IND-8800-PRO',
-      serialNumber: `SN-${code.slice(0, 3)}-9821`,
-      criticality: 'High',
+      manufacturer: 'KSB Pumps AG',
+      modelNumber: 'CHTD 6/10 High-Pressure',
+      serialNumber: 'KSB-BFP-44019',
+      criticality: 'Critical',
       status: 'Running',
-      operatingHours: 4038,
-      healthScore: 91,
-      installedDate: '2023-01-15',
+      operatingHours: 14284.5,
+      lastStartedAt: started2hAgo,
+      healthScore: 84,
+      installedDate: '2021-04-12',
     },
     {
       id: 2,
-      code: `MCH-${code.slice(0, 4)}-02`,
-      name: 'Rotary Screw Air Compressor System',
-      assetType: 'Machine' as const,
-      sectionId: 3,
-      manufacturer: 'Ingersoll Rand',
-      modelNumber: 'R-Series 75kW',
-      serialNumber: `SN-${code.slice(0, 3)}-4412`,
+      code: 'IDF-4B',
+      name: 'ID Fan',
+      assetType: 'Machine',
+      sectionId: 2,
+      manufacturer: 'Howden Heavy Fans',
+      modelNumber: 'SIL-2840-CC Double Inlet',
+      serialNumber: 'HWD-IDF-88302',
       criticality: 'Critical',
       status: 'Running',
-      operatingHours: 9964,
-      healthScore: 94,
-      installedDate: '2022-08-20',
+      operatingHours: 19968.0,
+      lastStartedAt: started5hAgo,
+      healthScore: 89,
+      installedDate: '2020-09-18',
     },
     {
       id: 3,
-      code: `MCH-${code.slice(0, 4)}-03`,
-      name: 'High-Pressure Steam Boiler (10 Ton/hr)',
-      assetType: 'Machine' as const,
+      code: 'CEP-4A',
+      name: 'Condensate Extraction Pump',
+      assetType: 'Machine',
       sectionId: 3,
-      manufacturer: 'Thermax Ltd.',
-      modelNumber: 'TB-1000-HP',
-      serialNumber: `SN-${code.slice(0, 3)}-3318`,
-      criticality: 'Critical',
+      manufacturer: 'Sulzer Flow Equipment',
+      modelNumber: 'SJM-350/6 Vertical Can',
+      serialNumber: 'SLZ-CEP-11904',
+      criticality: 'High',
       status: 'Running',
-      operatingHours: 14850,
-      healthScore: 98,
-      installedDate: '2021-11-10',
+      operatingHours: 38420.0,
+      lastStartedAt: started1hAgo,
+      healthScore: 95,
+      installedDate: '2018-06-25',
     },
     {
       id: 4,
-      code: `ENG-${code.slice(0, 4)}-01`,
-      name: 'Combined Cycle Auxiliary Generator Engine',
-      assetType: 'Engine' as const,
-      sectionId: 2,
-      manufacturer: 'Siemens Energy',
-      modelNumber: 'SST-400-AUX',
-      serialNumber: `SN-${code.slice(0, 3)}-7729`,
+      code: 'CML-4C',
+      name: 'Coal Mill',
+      assetType: 'Machine',
+      sectionId: 4,
+      manufacturer: 'Babcock & Wilcox',
+      modelNumber: 'MPS-89G Roller Pulverizer',
+      serialNumber: 'BW-CML-55721',
       criticality: 'Critical',
-      status: 'Idle',
-      operatingHours: 42310,
-      healthScore: 95,
-      installedDate: '2019-05-12',
+      status: 'Stopped',
+      operatingHours: 58410.0,
+      lastStartedAt: null,
+      healthScore: 76,
+      installedDate: '2017-02-08',
     },
   ];
 
   const components = [
-    { id: 1, code: 'CMP-01', name: 'Primary 75kW Induction Drive Motor', machineId: 1, category: 'Electrical', specification: '3-Phase 400V 1450RPM IE3', condition: 'Optimal', installedDate: '2023-01-15' },
-    { id: 2, code: 'CMP-02', name: 'Main High-Pressure Hydraulic Cylinder', machineId: 1, category: 'Hydraulic', specification: '250 Bar Stroke 600mm', condition: 'Optimal', installedDate: '2023-01-15' },
-    { id: 3, code: 'CMP-03', name: 'Rotary Airend Screw Mechanism', machineId: 2, category: 'Mechanical', specification: 'Precision Twin Screw 8.5 Bar', condition: 'Optimal', installedDate: '2022-08-20' },
-    { id: 4, code: 'CMP-04', name: 'Boiler Feed Water Multistage Centrifugal Pump', machineId: 3, category: 'Mechanical', specification: 'Flow 15m3/hr Head 120m', condition: 'Optimal', installedDate: '2021-11-10' },
-    { id: 5, code: 'CMP-05', name: 'Siemens S7-1500 Modular PLC CPU', machineId: 1, category: 'Automation', specification: 'CPU 1515-2 PN with PROFINET', condition: 'Optimal', installedDate: '2023-01-15' },
-    { id: 6, code: 'CMP-06', name: 'Turbine Journal & Thrust Bearing Housing', machineId: 4, category: 'Mechanical', specification: 'Tilting-Pad Hydrodynamic Assembly', condition: 'Optimal', installedDate: '2019-05-12' },
+    { id: 1, code: 'CMP-BFP-SEAL', name: 'Cartridge Mechanical Seal Assembly', machineId: 1, category: 'Mechanical', specification: 'SiC/SiC Plan 23 High-Temp 195 Bar', quantity: 2, condition: 'Degraded', installedDate: '2023-08-14', nameplatePartNumber: 'BGR-H75N/85-R4' },
+    { id: 2, code: 'CMP-BFP-BRG', name: 'DE/NDE Tilting-Pad Thrust Bearing', machineId: 1, category: 'Mechanical', specification: 'Oil-Flooded 4200 RPM ISO VG 46', quantity: 2, condition: 'Optimal', installedDate: '2024-01-20', nameplatePartNumber: 'KSB-TPB-85MM' },
+    { id: 3, code: 'CMP-IDF-VFD', name: 'Hydraulic Fluid Coupling & Actuator', machineId: 2, category: 'Hydraulic', specification: 'Voith 650 SVNL Variable Speed', quantity: 1, condition: 'Watch', installedDate: '2022-05-11', nameplatePartNumber: 'VTH-650-SVNL' },
+    { id: 4, code: 'CMP-IDF-BRG', name: 'Impeller Shaft Spherical Roller Bearing', machineId: 2, category: 'Mechanical', specification: '22326 CC/W33 High Vibration', quantity: 2, condition: 'Optimal', installedDate: '2023-11-04', nameplatePartNumber: 'SKF-22326-CCW33' },
+    { id: 5, code: 'CMP-CEP-IMP', name: 'First-Stage Suction Impeller & Wear Ring', machineId: 3, category: 'Mechanical', specification: 'CA6NM Duplex Stainless Steel', quantity: 1, condition: 'Optimal', installedDate: '2022-10-19', nameplatePartNumber: 'SLZ-IMP-350CA' },
+    { id: 6, code: 'CMP-CML-RLR', name: 'Grinding Roller Tire & Hub Assembly', machineId: 4, category: 'Mechanical', specification: 'Ni-Hard IV High-Chrome Alloy', quantity: 3, condition: 'Critical', installedDate: '2023-03-02', nameplatePartNumber: 'BW-MPS89-TIRE' },
+    { id: 7, code: 'CMP-CML-PLC', name: 'Mill Seal-Air Damper Positioner', machineId: 4, category: 'Automation', specification: '4-20mA Pneumatic Valve Positioner', quantity: 1, condition: 'Watch', installedDate: '2020-07-15', nameplatePartNumber: 'SMN-SIPART-PS1' },
   ];
 
   const spareParts: PlantStateData['spareParts'] = [
-    { id: 1, partNumber: 'BRG-SKF-6312-2Z', name: 'SKF Heavy Duty Deep Groove Ball Bearing', componentId: 1, machineId: 1, category: 'Mechanical', unit: 'PCS', unitCost: 3800, minStockLevel: 6, leadTimeDays: 7, lifecycleStatus: 'Active' },
-    { id: 2, partNumber: 'SEAL-MECH-45MM', name: 'Silicon Carbide Mechanical Pump Shaft Seal', componentId: 4, machineId: 3, category: 'Mechanical', unit: 'SET', unitCost: 4500, minStockLevel: 4, leadTimeDays: 10, lifecycleStatus: 'Active' },
-    { id: 3, partNumber: 'VLV-SOL-24VDC', name: 'Festo 5/2 Way Solenoid Directional Valve', componentId: 6, machineId: 4, category: 'Pneumatic', unit: 'PCS', unitCost: 6200, minStockLevel: 5, leadTimeDays: 5, lifecycleStatus: 'Active' },
-    { id: 4, partNumber: 'FLT-AIR-IR-075', name: 'High-Efficiency Air Intake Cartridge Filter', componentId: 3, machineId: 2, category: 'Consumable', unit: 'PCS', unitCost: 2900, minStockLevel: 8, leadTimeDays: 3, lifecycleStatus: 'Active' },
-    { id: 5, partNumber: 'BLT-OPT-SPC-2800', name: 'Optibelt High-Torque Wedge V-Belt Set', componentId: 1, machineId: 1, category: 'Transmission', unit: 'SET', unitCost: 3200, minStockLevel: 6, leadTimeDays: 4, lifecycleStatus: 'Active' },
-    { id: 6, partNumber: 'PLC-DI16-24VDC', name: 'Siemens S7 Digital Input Module 16-Channel', componentId: 5, machineId: 1, category: 'Electronics', unit: 'PCS', unitCost: 18500, minStockLevel: 2, leadTimeDays: 14, lifecycleStatus: 'Active' },
-    { id: 7, partNumber: 'PLC-S7300-DI8', name: 'Legacy S7-300 8-Ch Relay Module', componentId: 5, machineId: 1, category: 'Electronics', unit: 'PCS', unitCost: 12000, minStockLevel: 1, leadTimeDays: 21, lifecycleStatus: 'Discontinued', replacementPartNumber: 'PLC-DI16-24VDC' },
+    {
+      id: 1,
+      partNumber: 'BGR-H75N-85-SiC',
+      name: 'High-Pressure Boiler Feed Mechanical Seal Kit',
+      manufacturer: 'EagleBurgmann',
+      componentId: 1,
+      machineId: 1,
+      category: 'Mechanical Seal',
+      specification: '85mm Shaft, 210 Bar, Plan 23 Cooler Ring',
+      installedQty: 2,
+      unit: 'SET',
+      unitCost: 48500,
+      minStockLevel: 2,
+      leadTimeDays: 18,
+      lifecycleStatus: 'Discontinued',
+      replacementPartNumber: 'BGR-H75N2-85-PRO',
+      lastReplacedAt: '2023-08-14',
+    },
+    {
+      id: 2,
+      partNumber: 'SKF-22326-CCW33',
+      name: 'Spherical Roller Bearing 22326 CC/W33',
+      manufacturer: 'SKF Industrial',
+      componentId: 4,
+      machineId: 2,
+      category: 'Bearing',
+      specification: '130x280x93mm High-Load Draft Fan',
+      installedQty: 2,
+      unit: 'PCS',
+      unitCost: 16400,
+      minStockLevel: 4,
+      leadTimeDays: 7,
+      lifecycleStatus: 'Active',
+      lastReplacedAt: '2024-06-11',
+    },
+    {
+      id: 3,
+      partNumber: 'VTH-650-FLT-09',
+      name: 'Voith Fluid Coupling Lube Oil Filter Element',
+      manufacturer: 'Voith Turbo',
+      componentId: 3,
+      machineId: 2,
+      category: 'Filtration',
+      specification: '10 Micron High-Collapse Beta 200',
+      installedQty: 2,
+      unit: 'PCS',
+      unitCost: 5200,
+      minStockLevel: 6,
+      leadTimeDays: 5,
+      lifecycleStatus: 'Active',
+      lastReplacedAt: '2025-01-19',
+    },
+    {
+      id: 4,
+      partNumber: 'SLZ-WR-350-CA6',
+      name: 'Condensate Pump Casing Wear Ring',
+      manufacturer: 'Sulzer Pumps',
+      componentId: 5,
+      machineId: 3,
+      category: 'Pump Internals',
+      specification: 'Duplex SS 350mm Clearance 0.25mm',
+      installedQty: 2,
+      unit: 'PCS',
+      unitCost: 22900,
+      minStockLevel: 2,
+      leadTimeDays: 14,
+      lifecycleStatus: 'Phase-out / Obsolete',
+      replacementPartNumber: 'SLZ-WR-350-G2',
+      lastReplacedAt: '2024-09-03',
+    },
+    {
+      id: 5,
+      partNumber: 'BW-MPS89-TIRE',
+      name: 'Pulverizer Grinding Roller Segment Tire',
+      manufacturer: 'Babcock & Wilcox',
+      componentId: 6,
+      machineId: 4,
+      category: 'Wear Parts',
+      specification: 'Ni-Hard IV 62 HRC Roller Liner',
+      installedQty: 3,
+      unit: 'SET',
+      unitCost: 94000,
+      minStockLevel: 3,
+      leadTimeDays: 28,
+      lifecycleStatus: 'Active',
+      lastReplacedAt: '2024-11-22',
+    },
+    {
+      id: 6,
+      partNumber: 'SMN-6DR4004-PS1',
+      name: 'Legacy Pneumatic Damper Positioner PS1',
+      manufacturer: 'Siemens Process',
+      componentId: 7,
+      machineId: 4,
+      category: 'Instrumentation',
+      specification: '4-20mA Analog Input HART Rev 4',
+      installedQty: 1,
+      unit: 'PCS',
+      unitCost: 31000,
+      minStockLevel: 2,
+      leadTimeDays: 21,
+      lifecycleStatus: 'Discontinued',
+      replacementPartNumber: 'SMN-6DR5010-PS2',
+      lastReplacedAt: '2022-07-15',
+    },
+    {
+      id: 7,
+      partNumber: 'KSB-TPB-85MM-PAD',
+      name: 'Tilting-Pad Bearing Shoe Kit 85mm',
+      manufacturer: 'KSB Pumps AG',
+      componentId: 2,
+      machineId: 1,
+      category: 'Bearing',
+      specification: 'Babbitt-Lined CuCr1Zr Backing',
+      installedQty: 6,
+      unit: 'SET',
+      unitCost: 27500,
+      minStockLevel: 2,
+      leadTimeDays: 12,
+      lifecycleStatus: 'Active',
+      lastReplacedAt: '2024-01-20',
+    },
   ];
 
   const spareStock = [
-    { id: 1, sparePartId: 1, binLocation: 'RACK-A1-BIN-04', quantityOnHand: 18, reservedQty: 2, reorderPoint: 6, maxCapacity: 40, lastCountedAt: now },
-    { id: 2, sparePartId: 2, binLocation: 'RACK-A2-BIN-11', quantityOnHand: 12, reservedQty: 0, reorderPoint: 4, maxCapacity: 25, lastCountedAt: now },
-    { id: 3, sparePartId: 3, binLocation: 'RACK-B1-BIN-02', quantityOnHand: 15, reservedQty: 1, reorderPoint: 5, maxCapacity: 30, lastCountedAt: now },
-    { id: 4, sparePartId: 4, binLocation: 'RACK-B3-BIN-09', quantityOnHand: 5, reservedQty: 2, reorderPoint: 8, maxCapacity: 50, lastCountedAt: now },
-    { id: 5, sparePartId: 5, binLocation: 'RACK-C1-BIN-06', quantityOnHand: 14, reservedQty: 0, reorderPoint: 6, maxCapacity: 35, lastCountedAt: now },
-    { id: 6, sparePartId: 6, binLocation: 'SAFE-ELEC-01', quantityOnHand: 5, reservedQty: 0, reorderPoint: 2, maxCapacity: 10, lastCountedAt: now },
-    { id: 7, sparePartId: 7, binLocation: 'OBS-BIN-03', quantityOnHand: 0, reservedQty: 0, reorderPoint: 1, maxCapacity: 4, lastCountedAt: now },
+    { id: 1, sparePartId: 1, binLocation: 'BAY-A1-SEAL-01', quantityOnHand: 0, reservedQty: 0, reorderPoint: 2, maxCapacity: 4, lastCountedAt: now },
+    { id: 2, sparePartId: 2, binLocation: 'BAY-B2-BRG-04', quantityOnHand: 6, reservedQty: 1, reorderPoint: 4, maxCapacity: 12, lastCountedAt: now },
+    { id: 3, sparePartId: 3, binLocation: 'BAY-C1-FLT-09', quantityOnHand: 4, reservedQty: 2, reorderPoint: 6, maxCapacity: 24, lastCountedAt: now },
+    { id: 4, sparePartId: 4, binLocation: 'BAY-A3-PMP-02', quantityOnHand: 3, reservedQty: 0, reorderPoint: 2, maxCapacity: 6, lastCountedAt: now },
+    { id: 5, sparePartId: 5, binLocation: 'YARD-H4-MIL-01', quantityOnHand: 2, reservedQty: 0, reorderPoint: 3, maxCapacity: 6, lastCountedAt: now },
+    { id: 6, sparePartId: 6, binLocation: 'ELEC-CAB-OBS-03', quantityOnHand: 1, reservedQty: 0, reorderPoint: 2, maxCapacity: 4, lastCountedAt: now },
+    { id: 7, sparePartId: 7, binLocation: 'BAY-A1-BRG-07', quantityOnHand: 4, reservedQty: 0, reorderPoint: 2, maxCapacity: 8, lastCountedAt: now },
   ];
 
   const users: PlantUser[] = [
     {
       id: 1,
-      uid: 'super-admin-uid-0987',
-      email: 'mdmahfuj0987@gmail.com',
-      displayName: 'Md. Mahfujur Rahman',
+      uid: 'plant-mgr-unit4',
+      email: 'ops.lead@maintex-power.io',
+      displayName: 'Engr. Tariqul Islam',
       companyCode: code,
       companyName: name,
-      role: 'GM',
+      role: 'Plant Manager',
       departmentId: 1,
       phone: '+8801700000000',
       shift: 'A Shift (6:00 AM - 2:00 PM)',
       rlsPolicyLevel: 'FULL_RLS_SUPERUSER',
+      status: 'Active',
+      createdAt: now,
+      lastSyncedAt: now,
+    },
+    {
+      id: 2,
+      uid: 'maint-officer-unit4',
+      email: 'maint.officer@maintex-power.io',
+      displayName: 'Anisur Rahman',
+      companyCode: code,
+      companyName: name,
+      role: 'Maintenance Officer',
+      departmentId: 1,
+      phone: '+8801711111111',
+      shift: 'A Shift (6:00 AM - 2:00 PM)',
+      rlsPolicyLevel: 'COMPANY_RLS_SCOPED',
       status: 'Active',
       createdAt: now,
       lastSyncedAt: now,
@@ -253,16 +388,16 @@ export function buildSeedPlantState(
   const breakdownLogs: BreakdownLog[] = [
     {
       id: 1,
-      ticketCode: `BD-${code.slice(0, 3)}-101`,
-      machineId: 2,
-      sectionId: 3,
-      severity: 'Major',
-      failureMode: 'Compressor intake differential pressure spike',
-      rootCause: 'Particulate loading on primary cartridge',
-      actionTaken: '',
-      reportedBy: 'Engr. Anisur Rahman',
+      ticketCode: `BD-${code.slice(0, 3)}-401`,
+      machineId: 4,
+      sectionId: 4,
+      severity: 'Critical',
+      failureMode: 'Mill pyrite reject hopper choke & roller vibration > 7.2 mm/s',
+      rootCause: 'Worn roller tire profile causing uneven coal bed thickness',
+      actionTaken: 'Mill isolated for roller tire inspection and gap calibration',
+      reportedBy: 'Sultana Razia',
       assignedTechnician: 'Tariqul Islam',
-      downtimeMinutes: 35,
+      downtimeMinutes: 145,
       status: 'In Progress',
       reportedAt: now,
       resolvedAt: null,
@@ -275,13 +410,13 @@ export function buildSeedPlantState(
       scheduleCode: 'Counter 1',
       counterNumber: 1,
       machineId: 1,
-      title: 'Drive Bearing & Oil Analysis',
-      frequency: 'Every 500 hr',
-      intervalHours: 500,
-      nextDueRunningHr: 4240,
-      lastCompletedRunningHr: 3740,
-      assignedEngineer: 'Tariqul Islam',
-      nextDueDate: new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10),
+      title: 'Mechanical Seal Flush & Lube Oil Check',
+      frequency: 'Every 2,000 hr',
+      intervalHours: 2000,
+      nextDueRunningHr: 14242.0,
+      lastCompletedRunningHr: 12242.0,
+      assignedEngineer: 'Anisur Rahman',
+      nextDueDate: new Date(nowMs - 2 * 86400000).toISOString().slice(0, 10),
       estimatedHours: 4,
       complianceStatus: 'Overdue',
     },
@@ -290,14 +425,14 @@ export function buildSeedPlantState(
       scheduleCode: 'Counter 2',
       counterNumber: 2,
       machineId: 2,
-      title: 'Compressor Airend Filter Inspection',
-      frequency: 'Every 750 hr',
-      intervalHours: 750,
-      nextDueRunningHr: 9920,
-      lastCompletedRunningHr: 9170,
-      assignedEngineer: 'S. K. Roy',
-      nextDueDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
-      estimatedHours: 6,
+      title: 'ID Fan Rotor Balance & Coupling Oil Service',
+      frequency: 'Every 10,000 hr',
+      intervalHours: 10000,
+      nextDueRunningHr: 20002.0,
+      lastCompletedRunningHr: 10002.0,
+      assignedEngineer: 'Md. Alamgir Kabir',
+      nextDueDate: new Date(nowMs + 1 * 86400000).toISOString().slice(0, 10),
+      estimatedHours: 8,
       complianceStatus: 'Due Now',
     },
     {
@@ -305,15 +440,30 @@ export function buildSeedPlantState(
       scheduleCode: 'Counter 3',
       counterNumber: 3,
       machineId: 3,
-      title: 'Boiler Tube & Safety Valve Check',
-      frequency: 'Every 2000 hr',
-      intervalHours: 2000,
-      nextDueRunningHr: 19950,
-      lastCompletedRunningHr: 17950,
-      assignedEngineer: 'Anisur Rahman',
-      nextDueDate: new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10),
-      estimatedHours: 8,
+      title: 'Condensate Pump Column & Wear Ring Overhaul',
+      frequency: 'Every 20,000 hr',
+      intervalHours: 20000,
+      nextDueRunningHr: 42850.0,
+      lastCompletedRunningHr: 22850.0,
+      assignedEngineer: 'Kazi Momin',
+      nextDueDate: new Date(nowMs + 120 * 86400000).toISOString().slice(0, 10),
+      estimatedHours: 24,
       complianceStatus: 'On Schedule',
+    },
+    {
+      id: 4,
+      scheduleCode: 'Counter 4',
+      counterNumber: 4,
+      machineId: 4,
+      title: 'Coal Mill Major Gearbox & Classifier Overhaul',
+      frequency: 'Every 60,000 hr',
+      intervalHours: 60000,
+      nextDueRunningHr: 58448.0,
+      lastCompletedRunningHr: 0,
+      assignedEngineer: 'Tariqul Islam',
+      nextDueDate: new Date(nowMs + 2 * 86400000).toISOString().slice(0, 10),
+      estimatedHours: 48,
+      complianceStatus: 'Due Now',
     },
   ];
 
@@ -321,28 +471,28 @@ export function buildSeedPlantState(
     {
       id: 1,
       machineId: 1,
-      checklistTitle: 'Shift A Pre-Start Inspection & Vibration Check',
-      shift: 'Morning (06:00 - 14:00)',
-      operatorName: 'Md. Alamgir',
+      checklistTitle: 'BFP-4A Discharge Pressure & Seal Cooler Flow Check',
+      shift: 'A Shift (6:00 AM - 2:00 PM)',
+      operatorName: 'Anisur Rahman',
       lubricationOk: true,
-      pressureBar: '6.2',
-      temperatureCelsius: '54',
-      vibrationMmS: '1.4',
-      remarks: 'All parameters normal. Bearings running smoothly.',
-      status: 'Normal',
+      pressureBar: '178.4',
+      temperatureCelsius: '68',
+      vibrationMmS: '2.1',
+      remarks: 'Seal flush temperature +3C above baseline; monitor closely.',
+      status: 'Warning',
       checkedAt: now,
     },
     {
       id: 2,
-      machineId: 3,
-      checklistTitle: 'Boiler Steam Pressure & Water Gauge Glass Inspection',
-      shift: 'Morning (06:00 - 14:00)',
-      operatorName: 'Anisur Rahman',
+      machineId: 2,
+      checklistTitle: 'IDF-4B Bearing Temperature & Damper Stroke Test',
+      shift: 'A Shift (6:00 AM - 2:00 PM)',
+      operatorName: 'Md. Alamgir Kabir',
       lubricationOk: true,
-      pressureBar: '10.5',
-      temperatureCelsius: '185',
-      vibrationMmS: '0.8',
-      remarks: 'Safety cutoff valves and water levels verified OK.',
+      pressureBar: '-0.04',
+      temperatureCelsius: '61',
+      vibrationMmS: '2.4',
+      remarks: 'Coupling lube oil level verified at center sight glass.',
       status: 'Normal',
       checkedAt: now,
     },
@@ -351,28 +501,54 @@ export function buildSeedPlantState(
   const machineHistory: MachineHistoryItem[] = [
     {
       id: 1,
+      machineId: 1,
+      eventType: 'Preventive Maintenance',
+      summary: 'Completed 2,000h Seal Cooler Backflush & Thrust Bearing Inspection',
+      partsReplaced: 'BGR-H75N-85-SiC (1 set)',
+      technician: 'Anisur Rahman',
+      costIncurred: 48500,
+      eventDate: '2024-11-18',
+      counterName: 'Counter 1 (2,000 hr)',
+      runningHrAtCompletion: 12242,
+    },
+    {
+      id: 2,
       machineId: 2,
       eventType: 'Preventive Maintenance',
-      summary: 'Completed regular 6,000hr service and filter replacement',
-      partsReplaced: 'FLT-AIR-IR-075 (1 pc)',
-      technician: 'mdmahfuj0987@gmail.com',
-      costIncurred: 2900,
-      eventDate: today,
+      summary: 'Completed 10,000h Rotor Ultrasonic NDT & Coupling Filter Replacement',
+      partsReplaced: 'VTH-650-FLT-09 (2 pcs)',
+      technician: 'Md. Alamgir Kabir',
+      costIncurred: 10400,
+      eventDate: '2025-01-19',
+      counterName: 'Counter 2 (10,000 hr)',
+      runningHrAtCompletion: 10002,
+    },
+    {
+      id: 3,
+      machineId: 3,
+      eventType: 'Preventive Maintenance',
+      summary: 'Completed 20,000h Suction Strainer & Impeller Clearance Check',
+      partsReplaced: 'SLZ-WR-350-CA6 (1 pc)',
+      technician: 'Kazi Momin',
+      costIncurred: 22900,
+      eventDate: '2024-09-03',
+      counterName: 'Counter 3 (20,000 hr)',
+      runningHrAtCompletion: 22850,
     },
   ];
 
   const requisitions: RequisitionItem[] = [
     {
       id: 1,
-      reqNumber: `REQ-${code.slice(0, 3)}-01`,
-      sparePartId: 2,
-      itemDescription: 'Emergency Stock Replenishment for Mechanical Seals & Bearings',
-      requestedQty: 5,
-      estimatedTotalCost: 28500,
+      reqNumber: `REQ-${code.slice(0, 3)}-402`,
+      sparePartId: 1,
+      itemDescription: 'Source Upgrade Replacement for Discontinued BGR-H75N-85-SiC Seal Kit',
+      requestedQty: 2,
+      estimatedTotalCost: 97000,
       departmentId: 1,
-      requestedBy: 'mdmahfuj0987@gmail.com',
-      urgency: 'High',
-      status: 'Approved',
+      requestedBy: 'Anisur Rahman',
+      urgency: 'Critical',
+      status: 'Pending Approval',
       createdAt: now,
     },
   ];
@@ -381,25 +557,25 @@ export function buildSeedPlantState(
     {
       id: 1,
       companyCode: code,
-      actorEmail: 'mdmahfuj0987@gmail.com',
-      actorRole: 'System Super Admin',
-      module: 'Company Governance',
-      action: 'RESTORED_COMPANY_WORKSPACE',
+      actorEmail: 'ops.lead@maintex-power.io',
+      actorRole: 'Plant Manager',
+      module: 'Assets',
+      action: 'PLANT_TELEMETRY_SYNC',
       entityCode: code,
-      details: `Restored full factory profile and telemetry for ${name} (${location})`,
-      ipAddress: 'Verified Cloud Session',
+      details: `Synchronized 4 power-plant units and 7 OEM spare parts for ${name} (${location})`,
+      ipAddress: 'Control Room Terminal',
       createdAt: now,
     },
     {
       id: 2,
       companyCode: code,
-      actorEmail: 'mdmahfuj0987@gmail.com',
-      actorRole: 'Plant Admin',
-      module: 'Assets',
-      action: 'SYSTEM_INITIALIZED',
-      entityCode: code,
-      details: `Initialized asset registry with 4 machines and 6 spare parts for ${name}`,
-      ipAddress: 'Verified Cloud Session',
+      actorEmail: 'maint.officer@maintex-power.io',
+      actorRole: 'Maintenance Officer',
+      module: 'Maintenance',
+      action: 'COUNTER_ALERT_TRIGGERED',
+      entityCode: 'BFP-4A',
+      details: 'Counter 1 (2,000h) crossed overdue threshold on Boiler Feed Pump 4A',
+      ipAddress: 'Floor Tablet 04',
       createdAt: now,
     },
   ];
@@ -416,17 +592,67 @@ export function buildSeedPlantState(
     dailyMaintenance,
     preventiveSchedules,
     machineHistory,
-    complaints: [],
+    complaints: [
+      {
+        id: 1,
+        complaintCode: `CMP-${code.slice(0, 3)}-12`,
+        machineId: 1,
+        sectionId: 1,
+        title: 'BFP-4A Seal Cooler Return Line Running Warm',
+        description: 'Return header rose to 68C during peak 240MW load dispatch.',
+        priority: 'High',
+        workflowStage: 'Assigned',
+        raisedBy: 'Unit 4 CCR Operator',
+        assignedTo: 'Anisur Rahman',
+        workNotes: 'Scheduled flush during next shift window.',
+        verifiedByProduction: '',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
     spareStock,
-    stockIssues: [],
-    stockReceives: [],
+    stockIssues: [
+      {
+        id: 1,
+        issueCode: 'ISS-4081',
+        sparePartId: 3,
+        machineId: 2,
+        quantityIssued: 2,
+        issuedTo: 'Md. Alamgir Kabir',
+        workOrderRef: 'PM-IDF4B-10K',
+        issuedBy: 'A. K. Azad',
+        issuedAt: '2025-01-19T09:15:00.000Z',
+      },
+    ],
+    stockReceives: [
+      {
+        id: 1,
+        grnCode: 'GRN-9042',
+        sparePartId: 2,
+        supplierName: 'SKF Authorized Industrial Supply',
+        quantityReceived: 4,
+        unitPrice: 16400,
+        invoiceNumber: 'INV-SKF-8841',
+        receivedBy: 'A. K. Azad',
+        receivedAt: '2025-02-01T14:20:00.000Z',
+      },
+    ],
     lowStockAlerts: [
       {
         id: 1,
-        sparePartId: 4,
-        currentQty: 5,
-        thresholdQty: 8,
+        sparePartId: 3,
+        currentQty: 4,
+        thresholdQty: 6,
         severity: 'Warning',
+        alertStatus: 'Active',
+        triggeredAt: now,
+      },
+      {
+        id: 2,
+        sparePartId: 5,
+        currentQty: 2,
+        thresholdQty: 3,
+        severity: 'Critical',
         alertStatus: 'Active',
         triggeredAt: now,
       },
@@ -435,9 +661,32 @@ export function buildSeedPlantState(
     approvals: [],
     purchaseHistory: [],
     activityLogs,
-    documents: [],
+    documents: [
+      {
+        id: 1,
+        docCode: 'DOC-BFP-OM-01',
+        title: 'KSB CHTD 6/10 Boiler Feed Pump Overhaul Manual',
+        category: 'OEM Manual',
+        machineId: 1,
+        fileFormat: 'PDF',
+        fileSizeKb: 4280,
+        version: 'Rev 4.2',
+        uploadedBy: 'Engr. Tariqul Islam',
+        rlsAccessRole: 'All Plant Staff',
+        uploadedAt: today,
+      },
+    ],
     syncedAt: now,
   };
+}
+
+export function buildDemoPowerPlantState(): PlantStateData {
+  return buildSeedPlantState(
+    'DEMO-UNIT-04',
+    'Unit 4 Thermal Power Plant',
+    'Ashuganj Power Complex',
+    'Power Generation'
+  );
 }
 
 export function restoreAllDeletedCompanyData() {
@@ -879,8 +1128,101 @@ export function applyLocalMutation(
 
   if (url === '/api/departments' && method === 'POST') {
     const id = nextId(state.departments);
-    state.departments.push({ id, companyCode: activeCode, ...payload });
-    appendLog(state, actorEmail, 'Plant Admin', 'RLS Policy', 'CREATED_DEPARTMENT', payload.code, `Created department ${payload.name}`);
+    const { sectionIds, ...deptFields } = payload || {};
+    state.departments.push({
+      id,
+      companyCode: activeCode,
+      code: String(deptFields.code || ''),
+      name: String(deptFields.name || ''),
+      headName: String(deptFields.headName || ''),
+      location: String(deptFields.location || ''),
+    });
+    const assignedIds = Array.isArray(sectionIds)
+      ? Array.from(
+          new Set(
+            sectionIds
+              .map((sid: any) => Number(sid))
+              .filter((sid: number) => Number.isFinite(sid) && sid > 0)
+          )
+        )
+      : [];
+    let linkedCount = 0;
+    if (assignedIds.length > 0) {
+      const idSet = new Set(assignedIds);
+      state.sections.forEach((sec) => {
+        if (idSet.has(sec.id)) {
+          sec.departmentId = id;
+          linkedCount += 1;
+        }
+      });
+    }
+    appendLog(
+      state,
+      actorEmail,
+      'Plant Admin',
+      'RLS Policy',
+      'CREATED_DEPARTMENT',
+      deptFields.code,
+      linkedCount > 0
+        ? `Created department ${deptFields.name} and assigned ${linkedCount} existing section${linkedCount === 1 ? '' : 's'}`
+        : `Created department ${deptFields.name}`
+    );
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (/^\/api\/departments\/\d+\/sections$/.test(url) && method === 'POST') {
+    const parts = url.split('/');
+    const deptId = Number(parts[3]) || 0;
+    const dept = state.departments.find((d) => d.id === deptId);
+    if (dept) {
+      const addIds = Array.isArray(payload?.addSectionIds)
+        ? new Set(
+            payload.addSectionIds
+              .map((sid: any) => Number(sid))
+              .filter((sid: number) => Number.isFinite(sid) && sid > 0)
+          )
+        : new Set<number>();
+      const removeIds = Array.isArray(payload?.removeSectionIds)
+        ? new Set(
+            payload.removeSectionIds
+              .map((sid: any) => Number(sid))
+              .filter((sid: number) => Number.isFinite(sid) && sid > 0)
+          )
+        : new Set<number>();
+      const addedNames: string[] = [];
+      const removedNames: string[] = [];
+      state.sections.forEach((sec) => {
+        if (addIds.has(sec.id)) {
+          if (sec.departmentId !== deptId) {
+            sec.departmentId = deptId;
+            addedNames.push(sec.name);
+          }
+        } else if (removeIds.has(sec.id)) {
+          if (sec.departmentId === deptId) {
+            sec.departmentId = null;
+            removedNames.push(sec.name);
+          }
+        }
+      });
+      if (addedNames.length > 0 || removedNames.length > 0) {
+        const detailParts: string[] = [];
+        if (addedNames.length > 0) {
+          detailParts.push(`Assigned ${addedNames.join(', ')} to ${dept.name}`);
+        }
+        if (removedNames.length > 0) {
+          detailParts.push(`Unassigned ${removedNames.join(', ')} from ${dept.name}`);
+        }
+        appendLog(
+          state,
+          actorEmail,
+          'Plant Admin',
+          'RLS Policy',
+          'UPDATED_DEPARTMENT_SECTIONS',
+          dept.code,
+          detailParts.join('; ')
+        );
+      }
+    }
     return saveLocalPlantState(state, activeCode);
   }
 
@@ -983,18 +1325,22 @@ export function applyLocalMutation(
     const id = Number(parts[parts.length - 2]) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
       const nextHr = Math.max(0, Number(payload.operatingHours) || 0);
-      mch.operatingHours = Math.round(nextHr * 10000) / 10000;
-      if (mch.status === 'Running') {
-        mch.lastStartedAt = nowIso;
-      }
-      state.preventiveSchedules.forEach((pm) => {
-        if (pm.machineId === mch.id) {
-          pm.complianceStatus = computeRunningHourPmStatus(pm, mch.operatingHours).complianceStatus;
-        }
-      });
-      appendLog(state, actorEmail, 'Plant Operator', 'Assets', 'UPDATED_RUNNING_HOURS', mch.code, `Updated Total Running Hr to ${nextHr} hr`);
+      const { deltaHr } = applyMachineRunningHourDelta(state, id, nextHr, nowMs);
+      appendLog(
+        state,
+        actorEmail,
+        'Plant Operator',
+        'Assets',
+        'UPDATED_RUNNING_HOURS',
+        mch.code,
+        `Updated Total Running Hr to ${nextHr} hr${
+          deltaHr !== 0
+            ? ` (${deltaHr > 0 ? '+' : ''}${deltaHr.toFixed(1)} hr cascaded to counters, components & spare parts)`
+            : ''
+        }`
+      );
     }
     return saveLocalPlantState(state, activeCode);
   }
@@ -1007,7 +1353,7 @@ export function applyLocalMutation(
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       if (mch.status === 'Running') {
-        commitMachineElapsedHours(mch, nowMs);
+        commitMachineAndLinkedSessionHours(state, id, nowMs);
       }
       const nextStatus = String(payload.status || 'Stopped');
       mch.status = nextStatus;
@@ -1022,12 +1368,112 @@ export function applyLocalMutation(
     return saveLocalPlantState(state, activeCode);
   }
 
+  if (url.startsWith('/api/machines/') && url.endsWith('/duplicate') && method === 'POST') {
+    const parts = url.split('/');
+    const sourceId = Number(parts[parts.length - 2]) || 0;
+    const source = state.machines.find((m) => m.id === sourceId);
+    if (source) {
+      const targetSectionId = Number(payload?.targetSectionId) || source.sectionId;
+      const copyCount = Math.max(1, Math.min(20, Math.floor(Number(payload?.copyCount) || 1)));
+      const sourceComponents = state.components.filter((c) => c.machineId === source.id);
+      const sourceCompIds = new Set(sourceComponents.map((c) => c.id));
+      const sourceSpares = state.spareParts.filter(
+        (sp) => sp.machineId === source.id || (sp.componentId !== null && sourceCompIds.has(sp.componentId))
+      );
+      const baseCode = String(payload?.baseCode || source.code).trim() || source.code;
+      const baseName = String(payload?.baseName || `${source.name} (Copy)`).trim() || `${source.name} (Copy)`;
+      const entries = generateDuplicateAssetEntries(
+        baseCode,
+        baseName,
+        copyCount,
+        state.machines.map((m) => m.code)
+      );
+      const today = new Date().toISOString().slice(0, 10);
+
+      for (const entry of entries) {
+        const newMachineId = nextId(state.machines);
+        state.machines.push({
+          id: newMachineId,
+          code: entry.code,
+          name: entry.name,
+          assetType: sanitizeAssetType(source.assetType),
+          sectionId: targetSectionId,
+          manufacturer: source.manufacturer || '',
+          modelNumber: source.modelNumber || '',
+          serialNumber: '',
+          criticality: source.criticality || 'Critical',
+          status: 'Stopped',
+          operatingHours: 0,
+          lastStartedAt: null,
+          healthScore: 100,
+          installedDate: today,
+        });
+        const compIdMap = new Map<number, number>();
+        for (const cmp of sourceComponents) {
+          const newCmpId = nextId(state.components);
+          compIdMap.set(cmp.id, newCmpId);
+          state.components.push({
+            id: newCmpId,
+            code: cmp.code,
+            name: cmp.name,
+            machineId: newMachineId,
+            category: cmp.category,
+            specification: cmp.specification,
+            quantity: Math.max(0, Number(cmp.quantity ?? 0)),
+            condition: 'Optimal',
+            installedDate: today,
+            nameplatePartNumber: cmp.nameplatePartNumber || '',
+            lifetimeHours: Math.max(0, Number(cmp.lifetimeHours ?? 0)),
+            runningHours: 0,
+          });
+        }
+        for (const sp of sourceSpares) {
+          state.spareParts.push({
+            id: nextId(state.spareParts),
+            partNumber: sp.partNumber,
+            name: sp.name,
+            manufacturer: sp.manufacturer || '',
+            componentId:
+              sp.componentId !== null && sp.componentId !== undefined
+                ? compIdMap.get(sp.componentId) ?? null
+                : null,
+            machineId: newMachineId,
+            category: sp.category,
+            specification: sp.specification || '',
+            installedQty: Math.max(1, Number(sp.installedQty ?? 1)),
+            unit: sp.unit || 'PCS',
+            unitCost: Math.max(0, Number(sp.unitCost ?? 0)),
+            minStockLevel: Math.max(0, Number(sp.minStockLevel ?? 0)),
+            leadTimeDays: Math.max(0, Number(sp.leadTimeDays ?? 7)),
+            lifecycleStatus: sp.lifecycleStatus || 'Active',
+            replacementPartNumber: sp.replacementPartNumber || '',
+            lifetimeHours: Math.max(0, Number(sp.lifetimeHours ?? 0)),
+            runningHours: 0,
+          });
+        }
+      }
+      appendLog(
+        state,
+        actorEmail,
+        'Plant Engineer',
+        'Assets',
+        'DUPLICATED_MACHINE',
+        entries.map((e) => e.code).join(', ').slice(0, 64),
+        `Duplicated ${source.code} (${source.name}) ×${copyCount} with ${sourceComponents.length * copyCount} components & ${sourceSpares.length * copyCount} spare parts`
+      );
+    }
+    return saveLocalPlantState(state, activeCode);
+  }
+
   if (url.startsWith('/api/machines/') && method === 'PATCH') {
     const id = Number(url.split('/').pop()) || 0;
     const mch = state.machines.find((m) => m.id === id);
     if (mch) {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
+      if (mch.status === 'Running') {
+        commitMachineAndLinkedSessionHours(state, id, nowMs);
+      }
       if (payload.code !== undefined) mch.code = String(payload.code);
       if (payload.name !== undefined) mch.name = String(payload.name);
       if (payload.assetType !== undefined) mch.assetType = sanitizeAssetType(payload.assetType);
@@ -1036,19 +1482,13 @@ export function applyLocalMutation(
       if (payload.modelNumber !== undefined) mch.modelNumber = String(payload.modelNumber);
       if (payload.serialNumber !== undefined) mch.serialNumber = String(payload.serialNumber);
       if (payload.criticality !== undefined) mch.criticality = String(payload.criticality);
-      if (payload.status !== undefined && String(payload.status) !== mch.status) {
-        if (mch.status === 'Running') {
-          commitMachineElapsedHours(mch, nowMs);
-        }
-        mch.status = String(payload.status);
-        mch.lastStartedAt = mch.status === 'Running' ? nowIso : null;
-      }
       if (payload.installedDate !== undefined) mch.installedDate = String(payload.installedDate);
       if (payload.operatingHours !== undefined) {
-        mch.operatingHours = Math.max(0, Number(payload.operatingHours) || 0);
-        if (mch.status === 'Running') {
-          mch.lastStartedAt = nowIso;
-        }
+        applyMachineRunningHourDelta(state, id, Number(payload.operatingHours) || 0, nowMs);
+      }
+      if (payload.status !== undefined && String(payload.status) !== mch.status) {
+        mch.status = String(payload.status);
+        mch.lastStartedAt = mch.status === 'Running' ? nowIso : null;
       }
       const effectiveHr = getEffectiveMachineRunningHours(mch, nowMs);
       state.preventiveSchedules.forEach((pm) => {
@@ -1084,18 +1524,95 @@ export function applyLocalMutation(
 
   if (url === '/api/components' && method === 'POST') {
     const id = nextId(state.components);
+    const qty = Number.isFinite(Number(payload.quantity)) ? Math.max(0, Number(payload.quantity)) : 0;
+    const lifetimeHours = Number.isFinite(Number(payload.lifetimeHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+      : 0;
+    const runningHours = Number.isFinite(Number(payload.runningHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+      : 0;
+    const machineIdNum = Number(payload.machineId);
+    const maxOrder = state.components
+      .filter((c) => c.machineId === machineIdNum)
+      .reduce((mx, c) => Math.max(mx, Number(c.sortOrder) || 0), 0);
     state.components.push({
       id,
       code: payload.code,
       name: payload.name,
-      machineId: Number(payload.machineId),
+      machineId: machineIdNum,
       category: payload.category,
       specification: payload.specification,
+      quantity: qty,
       condition: payload.condition || 'Optimal',
       installedDate: payload.installedDate || new Date().toISOString().slice(0, 10),
       nameplatePartNumber: payload.nameplatePartNumber ? String(payload.nameplatePartNumber) : '',
+      lifetimeHours,
+      runningHours,
+      sortOrder: maxOrder + 1,
     });
-    appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'ADDED_COMPONENT', payload.code, `Attached component ${payload.name}`);
+    appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'ADDED_COMPONENT', payload.code, `Attached component ${payload.name} (Qty: ${qty})`);
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url.startsWith('/api/components/') && url.endsWith('/reset-lifetime') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const comp = state.components.find((c) => c.id === id);
+    if (comp) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const parentMachine = state.machines.find((m) => m.id === comp.machineId);
+      if (parentMachine && parentMachine.status === 'Running') {
+        commitMachineAndLinkedSessionHours(state, comp.machineId, nowMs);
+      }
+      const prevRunning = Math.max(0, Number(comp.runningHours) || 0);
+      const prevLifetime = Math.max(0, Number(comp.lifetimeHours) || 0);
+      const nextInstalledDate = String(payload?.installedDate || nowIso.slice(0, 10)).slice(0, 10);
+      const nextLifetime =
+        payload?.lifetimeHours !== undefined && payload?.lifetimeHours !== ''
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours) || 0))
+          : prevLifetime;
+      comp.runningHours = 0;
+      comp.installedDate = nextInstalledDate;
+      comp.lifetimeHours = nextLifetime;
+      comp.lastResetAt = nowIso;
+      if (comp.condition === 'Critical' || comp.condition === 'Needs Attention') {
+        comp.condition = 'Optimal';
+      }
+      state.machineHistory.unshift({
+        id: nextId(state.machineHistory),
+        machineId: comp.machineId,
+        eventType: 'Component Replacement',
+        summary: `Replaced / reset component ${comp.code} — ${comp.name}`,
+        partsReplaced: String(payload?.partReference || `${comp.code} ${comp.name}`),
+        technician: String(payload?.technician || actorEmail),
+        costIncurred: 0,
+        eventDate: nextInstalledDate,
+        completedAt: nowIso,
+        runningHrAtCompletion: parentMachine
+          ? Math.round(getEffectiveMachineRunningHours(parentMachine, nowMs) * 10) / 10
+          : 0,
+        workDescription: `Reset component running hours from ${prevRunning.toFixed(1)}h${prevLifetime > 0 ? ` / ${prevLifetime.toFixed(1)}h lifetime` : ''} to 0h.`,
+        notes: String(payload?.notes || 'Component lifetime hour counter reset after replacement / overhaul.'),
+      });
+      appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'RESET_COMPONENT_LIFETIME', comp.code, `Reset ${comp.name} running hours (${prevRunning.toFixed(1)}h → 0h)`);
+    }
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url.startsWith('/api/components/') && url.endsWith('/move') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const comp = state.components.find((c) => c.id === id);
+    const direction = payload?.direction === 'up' ? 'up' : 'down';
+    if (comp) {
+      state.components = moveOrderedSubset(
+        state.components,
+        (c) => c.machineId === comp.machineId,
+        id,
+        direction
+      );
+    }
     return saveLocalPlantState(state, activeCode);
   }
 
@@ -1103,14 +1620,34 @@ export function applyLocalMutation(
     const id = Number(url.split('/').pop()) || 0;
     const comp = state.components.find((c) => c.id === id);
     if (comp) {
+      const nowMs = Date.now();
+      if (payload.runningHours !== undefined) {
+        const parentMachine = state.machines.find((m) => m.id === comp.machineId);
+        if (parentMachine && parentMachine.status === 'Running') {
+          commitMachineAndLinkedSessionHours(state, comp.machineId, nowMs);
+        }
+      }
       if (payload.code !== undefined) comp.code = String(payload.code);
       if (payload.name !== undefined) comp.name = String(payload.name);
       if (payload.machineId !== undefined) comp.machineId = Number(payload.machineId) || comp.machineId;
       if (payload.category !== undefined) comp.category = String(payload.category);
       if (payload.specification !== undefined) comp.specification = String(payload.specification);
+      if (payload.quantity !== undefined) {
+        comp.quantity = Number.isFinite(Number(payload.quantity)) ? Math.max(0, Number(payload.quantity)) : 0;
+      }
       if (payload.condition !== undefined) comp.condition = String(payload.condition);
       if (payload.installedDate !== undefined) comp.installedDate = String(payload.installedDate);
       if (payload.nameplatePartNumber !== undefined) comp.nameplatePartNumber = String(payload.nameplatePartNumber);
+      if (payload.lifetimeHours !== undefined) {
+        comp.lifetimeHours = Number.isFinite(Number(payload.lifetimeHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+          : 0;
+      }
+      if (payload.runningHours !== undefined) {
+        comp.runningHours = Number.isFinite(Number(payload.runningHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+          : 0;
+      }
       appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'UPDATED_COMPONENT', comp.code, `Updated component ${comp.name}`);
     }
     return saveLocalPlantState(state, activeCode);
@@ -1132,29 +1669,43 @@ export function applyLocalMutation(
 
   if (url === '/api/spare-parts' && method === 'POST') {
     const id = nextId(state.spareParts);
+    const compIdNum = payload.componentId ? Number(payload.componentId) : null;
+    const machIdNum = payload.machineId ? Number(payload.machineId) : null;
+    const maxSpOrder = state.spareParts
+      .filter((p) => (compIdNum ? p.componentId === compIdNum : p.machineId === machIdNum))
+      .reduce((mx, p) => Math.max(mx, Number(p.sortOrder) || 0), 0);
+    const parsedLifetime = Number.isFinite(Number(payload.lifetimeHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+      : 0;
+    const parsedRunning = Number.isFinite(Number(payload.runningHours))
+      ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+      : 0;
     state.spareParts.push({
       id,
       partNumber: payload.partNumber,
       name: payload.name,
-      componentId: payload.componentId ? Number(payload.componentId) : null,
-      machineId: payload.machineId ? Number(payload.machineId) : null,
+      componentId: compIdNum,
+      machineId: machIdNum,
       category: payload.category,
       specification: payload.specification ? String(payload.specification) : '',
-      installedQty: payload.installedQty !== undefined ? Math.max(1, Number(payload.installedQty) || 1) : 1,
+      installedQty: payload.installedQty !== undefined ? Math.max(0, Number(payload.installedQty) || 0) : 1,
       unit: payload.unit || 'PCS',
       unitCost: Number(payload.unitCost) || 0,
       minStockLevel: Number(payload.minStockLevel) || 5,
       leadTimeDays: Number(payload.leadTimeDays) || 7,
       lifecycleStatus: payload.lifecycleStatus || 'Active',
       replacementPartNumber: payload.replacementPartNumber ? String(payload.replacementPartNumber) : '',
+      lifetimeHours: parsedLifetime,
+      runningHours: parsedRunning,
+      sortOrder: maxSpOrder + 1,
     });
     const stockId = nextId(state.spareStock);
-    const initialStock = Number(payload.initialStock) || 0;
+    const initialStock = Math.max(0, Number(payload.initialStock) || 0);
     const minLevel = Number(payload.minStockLevel) || 5;
     state.spareStock.push({
       id: stockId,
       sparePartId: id,
-      binLocation: payload.binLocation || 'BIN-01',
+      binLocation: String(payload.binLocation || 'BIN-01').trim() || 'BIN-01',
       quantityOnHand: initialStock,
       reservedQty: 0,
       reorderPoint: minLevel,
@@ -1176,10 +1727,80 @@ export function applyLocalMutation(
     return saveLocalPlantState(state, activeCode);
   }
 
+  if (url.startsWith('/api/spare-parts/') && url.endsWith('/reset-lifetime') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const sp = state.spareParts.find((p) => p.id === id);
+    if (sp) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const parentMachineId = getSparePartParentMachineId(sp, state.components);
+      const parentMachine = parentMachineId
+        ? state.machines.find((m) => m.id === parentMachineId)
+        : undefined;
+      if (parentMachine && parentMachine.status === 'Running') {
+        commitMachineAndLinkedSessionHours(state, parentMachine.id, nowMs);
+      }
+      const prevRunning = Math.max(0, Number(sp.runningHours) || 0);
+      const prevLifetime = Math.max(0, Number(sp.lifetimeHours) || 0);
+      const nextReplacedDate = String(payload?.installedDate || nowIso.slice(0, 10)).slice(0, 10);
+      const nextLifetime =
+        payload?.lifetimeHours !== undefined && payload?.lifetimeHours !== ''
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours) || 0))
+          : prevLifetime;
+      sp.runningHours = 0;
+      sp.lastReplacedAt = nextReplacedDate;
+      sp.lifetimeHours = nextLifetime;
+      sp.lastResetAt = nowIso;
+      if (parentMachineId) {
+        state.machineHistory.unshift({
+          id: nextId(state.machineHistory),
+          machineId: parentMachineId,
+          eventType: 'Component Replacement',
+          summary: `Replaced / reset spare part ${sp.partNumber} — ${sp.name}`,
+          partsReplaced: String(payload?.partReference || `${sp.partNumber} ${sp.name}`),
+          technician: String(payload?.technician || actorEmail),
+          costIncurred: Number(sp.unitCost) || 0,
+          eventDate: nextReplacedDate,
+          completedAt: nowIso,
+          runningHrAtCompletion: parentMachine
+            ? Math.round(getEffectiveMachineRunningHours(parentMachine, nowMs) * 10) / 10
+            : 0,
+          workDescription: `Reset spare part running hours from ${prevRunning.toFixed(1)}h${prevLifetime > 0 ? ` / ${prevLifetime.toFixed(1)}h lifetime` : ''} to 0h.`,
+          notes: String(payload?.notes || 'Spare part running hour counter reset after replacement.'),
+        });
+      }
+      appendLog(state, actorEmail, 'Maintenance Engineer', 'Assets', 'RESET_SPARE_PART_LIFETIME', sp.partNumber, `Reset ${sp.name} running hours (${prevRunning.toFixed(1)}h → 0h)`);
+    }
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url.startsWith('/api/spare-parts/') && url.endsWith('/move') && method === 'POST') {
+    const parts = url.split('/');
+    const id = Number(parts[parts.length - 2]) || 0;
+    const direction = payload?.direction === 'up' ? 'up' : 'down';
+    state.spareParts = moveSparePartOrdered(state.spareParts, state.components, id, direction, {
+      scope: payload?.scope,
+      componentId: payload?.componentId ?? null,
+      machineId: payload?.machineId ?? null,
+    });
+    return saveLocalPlantState(state, activeCode);
+  }
+
   if (url.startsWith('/api/spare-parts/') && method === 'PATCH') {
     const id = Number(url.split('/').pop()) || 0;
     const sp = state.spareParts.find((p) => p.id === id);
     if (sp) {
+      const nowMs = Date.now();
+      if (payload.runningHours !== undefined) {
+        const parentMachineId = getSparePartParentMachineId(sp, state.components);
+        const parentMachine = parentMachineId
+          ? state.machines.find((m) => m.id === parentMachineId)
+          : undefined;
+        if (parentMachine && parentMachine.status === 'Running') {
+          commitMachineAndLinkedSessionHours(state, parentMachine.id, nowMs);
+        }
+      }
       if (payload.partNumber !== undefined) sp.partNumber = String(payload.partNumber);
       if (payload.name !== undefined) sp.name = String(payload.name);
       if (payload.componentId !== undefined) sp.componentId = payload.componentId ? Number(payload.componentId) || null : null;
@@ -1193,6 +1814,17 @@ export function applyLocalMutation(
       if (payload.leadTimeDays !== undefined) sp.leadTimeDays = Math.max(0, Number(payload.leadTimeDays) || 0);
       if (payload.lifecycleStatus !== undefined) sp.lifecycleStatus = payload.lifecycleStatus;
       if (payload.replacementPartNumber !== undefined) sp.replacementPartNumber = String(payload.replacementPartNumber);
+      if (payload.lastReplacedAt !== undefined) sp.lastReplacedAt = String(payload.lastReplacedAt);
+      if (payload.lifetimeHours !== undefined) {
+        sp.lifetimeHours = Number.isFinite(Number(payload.lifetimeHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.lifetimeHours)))
+          : 0;
+      }
+      if (payload.runningHours !== undefined) {
+        sp.runningHours = Number.isFinite(Number(payload.runningHours))
+          ? Math.max(0, Math.min(10000000, Number(payload.runningHours)))
+          : 0;
+      }
       const st = state.spareStock.find((s) => s.sparePartId === id);
       if (st) {
         if (payload.binLocation !== undefined) st.binLocation = String(payload.binLocation);
@@ -1229,6 +1861,7 @@ export function applyLocalMutation(
       severity: payload.severity || 'Critical',
       failureMode: payload.failureMode,
       rootCause: payload.rootCause || 'Pending Investigation',
+      workDescription: payload.workDescription ? String(payload.workDescription).trim() : '',
       actionTaken: 'Logged for maintenance intervention.',
       reportedBy: actorEmail,
       assignedTechnician: payload.assignedTechnician || actorEmail,
@@ -1240,7 +1873,7 @@ export function applyLocalMutation(
     const mch = state.machines.find((m) => m.id === Number(payload.machineId));
     if (mch) {
       if (mch.status === 'Running') {
-        commitMachineElapsedHours(mch);
+        commitMachineAndLinkedSessionHours(state, mch.id);
       }
       mch.status = 'Breakdown';
       mch.lastStartedAt = null;
@@ -1256,6 +1889,9 @@ export function applyLocalMutation(
     if (bd) {
       bd.status = payload.status;
       bd.actionTaken = payload.actionTaken || bd.actionTaken;
+      if (payload.workDescription !== undefined) {
+        bd.workDescription = String(payload.workDescription).trim();
+      }
       if (payload.status === 'Resolved') {
         const nowIso = new Date().toISOString();
         bd.resolvedAt = nowIso;
@@ -1276,6 +1912,7 @@ export function applyLocalMutation(
           technician: bd.assignedTechnician || actorEmail,
           costIncurred: 0,
           eventDate: nowIso.slice(0, 10),
+          workDescription: bd.workDescription || '',
         });
       }
       appendLog(state, actorEmail, 'Maintenance Engineer', 'Maintenance', 'UPDATED_BREAKDOWN', bd.ticketCode, `Updated status to ${payload.status}`);
@@ -1295,6 +1932,7 @@ export function applyLocalMutation(
       pressureBar: payload.pressureBar || '6.2 BAR',
       temperatureCelsius: payload.temperatureCelsius || '44°C',
       vibrationMmS: payload.vibrationMmS || '1.4 mm/s',
+      workDescription: payload.workDescription ? String(payload.workDescription).trim() : '',
       remarks: payload.remarks || 'Nominal parameters',
       status: payload.status || 'Completed',
       checkedAt: new Date().toISOString(),
@@ -1342,6 +1980,7 @@ export function applyLocalMutation(
       frequency: payload.frequency || `Every ${intervalHours} hr`,
       intervalHours,
       nextDueRunningHr,
+      workDescription: payload.workDescription ? String(payload.workDescription).trim() : '',
       notes: payload.notes ? String(payload.notes) : '',
       assignedEngineer: payload.assignedEngineer || actorEmail,
       nextDueDate: payload.nextDueDate || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
@@ -1363,7 +2002,7 @@ export function applyLocalMutation(
       const nowIso = new Date(nowMs).toISOString();
       const mch = state.machines.find((m) => m.id === pm.machineId);
       if (mch && mch.status === 'Running') {
-        commitMachineElapsedHours(mch, nowMs);
+        commitMachineAndLinkedSessionHours(state, mch.id, nowMs);
       }
       const currentTotalHr = mch ? Number(mch.operatingHours) || 0 : 0;
       const completionHr =
@@ -1420,6 +2059,9 @@ export function applyLocalMutation(
         eventDate: payload.eventDate || nowIso.slice(0, 10),
         completedAt: nowIso,
         runningHrAtCompletion: Math.round(completionHr * 10) / 10,
+        workDescription: payload.workDescription
+          ? String(payload.workDescription).trim()
+          : pm.workDescription || '',
         notes: payload.notes ? String(payload.notes) : '',
         scheduleId: pm.id,
       });
@@ -1435,6 +2077,78 @@ export function applyLocalMutation(
       });
       appendLog(state, actorEmail, 'Maintenance Engineer', 'Maintenance', 'COMPLETED_PM_SCHEDULE', pm.scheduleCode, `Completed ${pm.title} at ${completionHr.toFixed(1)} hr; counter reset to ${intervalHr} hr`);
     }
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url === '/api/machine-history' && method === 'POST') {
+    const machineId = Number(payload.machineId) || 0;
+    const summary = String(payload.summary || '').trim().slice(0, 200);
+    if (machineId && summary) {
+      const nowIso = new Date().toISOString();
+      const eventDate = String(payload.eventDate || nowIso.slice(0, 10)).trim().slice(0, 32);
+      const parsedHr = Number(payload.runningHrAtCompletion);
+      const parsedCost = Number(payload.costIncurred);
+      state.machineHistory.unshift({
+        id: nextId(state.machineHistory),
+        machineId,
+        eventType: String(payload.eventType || 'Preventive').trim().slice(0, 80) || 'Preventive',
+        summary,
+        partsReplaced: String(payload.partsReplaced || '').trim().slice(0, 400),
+        technician: String(payload.technician || actorEmail).trim().slice(0, 120) || actorEmail,
+        costIncurred: Number.isFinite(parsedCost) && parsedCost >= 0 ? Math.round(parsedCost * 100) / 100 : 0,
+        eventDate,
+        completedAt: `${eventDate}T${nowIso.slice(11, 19)}Z`,
+        runningHrAtCompletion:
+          payload.runningHrAtCompletion !== '' &&
+          payload.runningHrAtCompletion !== undefined &&
+          payload.runningHrAtCompletion !== null &&
+          Number.isFinite(parsedHr) &&
+          parsedHr >= 0
+            ? Math.round(parsedHr * 10) / 10
+            : undefined,
+        workDescription: String(payload.workDescription || '').trim().slice(0, 1000),
+        notes: String(payload.notes || '').trim().slice(0, 1000),
+      });
+    }
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url.startsWith('/api/machine-history/') && method === 'PATCH') {
+    const id = Number(url.split('/').pop()) || 0;
+    const entry = state.machineHistory.find((h) => h.id === id);
+    if (entry) {
+      const nowIso = new Date().toISOString();
+      if (payload.eventType !== undefined) entry.eventType = String(payload.eventType || 'General').trim().slice(0, 80) || 'General';
+      if (payload.summary !== undefined && String(payload.summary).trim()) entry.summary = String(payload.summary).trim().slice(0, 200);
+      if (payload.partsReplaced !== undefined) entry.partsReplaced = String(payload.partsReplaced || '').trim().slice(0, 400);
+      if (payload.technician !== undefined) entry.technician = String(payload.technician || '').trim().slice(0, 120);
+      if (payload.costIncurred !== undefined) {
+        const parsedCost = Number(payload.costIncurred);
+        entry.costIncurred = Number.isFinite(parsedCost) && parsedCost >= 0 ? Math.round(parsedCost * 100) / 100 : 0;
+      }
+      if (payload.eventDate !== undefined && String(payload.eventDate).trim()) {
+        entry.eventDate = String(payload.eventDate).trim().slice(0, 32);
+        entry.completedAt = `${entry.eventDate}T${nowIso.slice(11, 19)}Z`;
+      }
+      if (payload.runningHrAtCompletion !== undefined) {
+        const parsedHr = Number(payload.runningHrAtCompletion);
+        entry.runningHrAtCompletion =
+          payload.runningHrAtCompletion !== '' &&
+          payload.runningHrAtCompletion !== null &&
+          Number.isFinite(parsedHr) &&
+          parsedHr >= 0
+            ? Math.round(parsedHr * 10) / 10
+            : undefined;
+      }
+      if (payload.workDescription !== undefined) entry.workDescription = String(payload.workDescription || '').trim().slice(0, 1000);
+      if (payload.notes !== undefined) entry.notes = String(payload.notes || '').trim().slice(0, 1000);
+    }
+    return saveLocalPlantState(state, activeCode);
+  }
+
+  if (url.startsWith('/api/machine-history/') && method === 'DELETE') {
+    const id = Number(url.split('/').pop()) || 0;
+    state.machineHistory = state.machineHistory.filter((h) => h.id !== id);
     return saveLocalPlantState(state, activeCode);
   }
 
@@ -1469,6 +2183,9 @@ export function applyLocalMutation(
       if (payload.nextDueDate !== undefined) pm.nextDueDate = String(payload.nextDueDate);
       if (payload.estimatedHours !== undefined) pm.estimatedHours = Math.max(0.5, Number(payload.estimatedHours) || 1);
       if (payload.notes !== undefined) pm.notes = String(payload.notes);
+      if (payload.workDescription !== undefined) {
+        pm.workDescription = String(payload.workDescription).trim();
+      }
       pm.complianceStatus = computeRunningHourPmStatus(pm, effectiveHr).complianceStatus;
       appendLog(state, actorEmail, 'Reliability Engineer', 'Maintenance', 'UPDATED_PM_SCHEDULE', pm.scheduleCode, `Updated maintenance counter "${pm.title}"`);
     }
@@ -1503,7 +2220,7 @@ export function applyLocalMutation(
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
-    appendLog(state, actorEmail, 'Production Supervisor', 'Complaints', 'RAISED_COMPLAINT', payload.complaintCode, `Raised complaint "${payload.title}"`);
+    appendLog(state, actorEmail, 'Section Incharge', 'Complaints', 'RAISED_COMPLAINT', payload.complaintCode, `Raised complaint "${payload.title}"`);
     return saveLocalPlantState(state, activeCode);
   }
 

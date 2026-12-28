@@ -1,6 +1,6 @@
 import { AppLanguage } from './onboardingI18n.ts';
 
-export type ShellNavKey = 'dashboard' | 'assets' | 'store' | 'alerts' | 'reports' | 'settings';
+export type ShellNavKey = 'dashboard' | 'assets' | 'energy' | 'store' | 'alerts' | 'reports' | 'settings';
 
 export interface DashboardShellCopy {
   sidebar: {
@@ -25,6 +25,11 @@ export interface DashboardShellCopy {
     noActiveAlerts: string;
     viewAllAlerts: string;
     accountMenuAria: string;
+    lastUpdatedLabel: string;
+    refreshLabel: string;
+    demoReadOnlyBadge: string;
+    signInToEdit: string;
+    exitDemo: string;
   };
   kpis: {
     machinesRunning: string;
@@ -166,6 +171,7 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       items: {
         dashboard: 'Dashboard',
         assets: 'Assets',
+        energy: 'Energy Reports',
         store: 'Spare Parts',
         alerts: 'Alerts',
         reports: 'Reports',
@@ -187,13 +193,18 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       noActiveAlerts: 'No active alerts across machines or store bins.',
       viewAllAlerts: 'View all alerts',
       accountMenuAria: 'User account and facility profile',
+      lastUpdatedLabel: 'Last updated',
+      refreshLabel: 'Refresh',
+      demoReadOnlyBadge: 'DEMO READ-ONLY',
+      signInToEdit: 'Sign in to edit',
+      exitDemo: 'Exit demo',
     },
     kpis: {
       machinesRunning: 'Machines Running',
       machinesRunningOf: 'total registered',
       machinesRunningOk: 'Operational',
       machinesRunningAttention: 'Offline units',
-      dueWithin50h: 'Due Within 50h',
+      dueWithin50h: 'Due Within 300h',
       dueWithin50hSub: 'PM counters approaching limit',
       dueWithin50hBadge: 'Schedule soon',
       dueWithin50hClear: 'No pending',
@@ -201,9 +212,9 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       overdueTasksSub: 'Past due counters & faults',
       overdueTasksCritical: 'Action needed',
       overdueTasksClear: 'All on track',
-      discontinuedParts: 'Discontinued Parts',
-      discontinuedPartsSub: 'Cataloged obsolete SKUs',
-      discontinuedPartsFlag: 'Replacement req.',
+      discontinuedParts: 'Discontinued Parts in Use',
+      discontinuedPartsSub: 'Obsolete SKUs installed on assets',
+      discontinuedPartsFlag: 'Source alternative',
       discontinuedPartsClear: 'All active',
     },
     countdown: {
@@ -244,7 +255,7 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       subheading: 'Overdue intervals, approaching PM limits, active breakdowns, and part exceptions',
       filterAll: 'All',
       filterOverdue: 'Overdue',
-      filterDueSoon: 'Due <= 50h',
+      filterDueSoon: 'Due <= 300h',
       filterParts: 'Parts & Stock',
       columns: {
         asset: 'Asset',
@@ -282,7 +293,7 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
         complaints: 'Complaints',
       },
       summaryOverdue: 'Overdue Counters',
-      summaryDueSoon: 'Due Within 50h',
+      summaryDueSoon: 'Due Within 300h',
       summaryBreakdowns: 'Open Breakdowns',
       summaryLowStock: 'Stock & Part Alerts',
       openModule: 'Open',
@@ -328,6 +339,7 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       items: {
         dashboard: 'ড্যাশবোর্ড',
         assets: 'যন্ত্রপাতি',
+        energy: 'এনার্জি রিপোর্ট',
         store: 'খুচরা যন্ত্রাংশ',
         alerts: 'সতর্কতা',
         reports: 'রিপোর্ট',
@@ -349,13 +361,18 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       noActiveAlerts: 'এই মুহূর্তে কোনো সক্রিয় সতর্কতা নেই।',
       viewAllAlerts: 'সব সতর্কতা দেখুন',
       accountMenuAria: 'ব্যবহারকারী ও ফ্যাসিলিটি প্রোফাইল',
+      lastUpdatedLabel: 'সর্বশেষ আপডেট',
+      refreshLabel: 'রিফ্রেশ',
+      demoReadOnlyBadge: 'ডেমো রিড-অনলি',
+      signInToEdit: 'সম্পাদনা করতে সাইন ইন করুন',
+      exitDemo: 'ডেমো থেকে বের হন',
     },
     kpis: {
       machinesRunning: 'চলমান মেশিন',
       machinesRunningOf: 'মোট নিবন্ধিত',
       machinesRunningOk: 'সচল রয়েছে',
       machinesRunningAttention: 'বন্ধ মেশিন',
-      dueWithin50h: '৫০ ঘণ্টার মধ্যে নির্ধারিত',
+      dueWithin50h: '৩০০ ঘণ্টার মধ্যে নির্ধারিত',
       dueWithin50hSub: 'পিএম কাউন্টার সীমার কাছাকাছি',
       dueWithin50hBadge: 'শীঘ্রই সার্ভিস',
       dueWithin50hClear: 'কোনো বাকি নেই',
@@ -363,9 +380,9 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       overdueTasksSub: 'সময় অতিক্রান্ত কাউন্টার ও ত্রুটি',
       overdueTasksCritical: 'জরুরি পদক্ষেপ',
       overdueTasksClear: 'সব সময়মতো চলছে',
-      discontinuedParts: 'বন্ধ যন্ত্রাংশ',
-      discontinuedPartsSub: 'তালিকাভুক্ত অপ্রচলিত পার্টস',
-      discontinuedPartsFlag: 'বিকল্প প্রয়োজন',
+      discontinuedParts: 'ব্যবহৃত বন্ধ যন্ত্রাংশ',
+      discontinuedPartsSub: 'মেশিনে সচল অপ্রচলিত পার্টস',
+      discontinuedPartsFlag: 'বিকল্প সংগ্রহ করুন',
       discontinuedPartsClear: 'সব সক্রিয় আছে',
     },
     countdown: {
@@ -406,7 +423,7 @@ export const DASHBOARD_COPY: Record<AppLanguage, DashboardShellCopy> = {
       subheading: 'মেয়াদোত্তীর্ণ কাউন্টার, আসন্ন সার্ভিস, ব্রেকডাউন এবং যন্ত্রাংশের সতর্কতা',
       filterAll: 'সবগুলো',
       filterOverdue: 'মেয়াদোত্তীর্ণ',
-      filterDueSoon: '৫০ ঘণ্টার মধ্যে',
+      filterDueSoon: '৩০০ ঘণ্টার মধ্যে',
       filterParts: 'পার্টস ও স্টক',
       columns: {
         asset: 'যন্ত্র / অ্যাসেট',
